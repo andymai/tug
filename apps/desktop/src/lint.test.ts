@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 const root = dirname(import.meta.dirname);
 
 async function problems(code: string): Promise<string[]> {
-  const config = (await new ESLint({ cwd: root }).calculateConfigForFile("src/state/example.ts")) as Linter.Config;
-  const rule = config.rules?.["no-restricted-syntax"];
+  const config = await new ESLint({ cwd: root }).calculateConfigForFile("src/state/example.ts");
+  const rule = config?.rules?.["no-restricted-syntax"];
   expect(rule, "the store's files keep the rule").toBeDefined();
   const linter = new Linter({ configType: "flat" });
   return linter
