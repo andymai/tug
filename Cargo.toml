@@ -29,7 +29,7 @@ mdm-torrent = {git = "https://github.com/anefzaoui/misterdownloadmanager", rev =
 rusqlite = {version = "0.43", features = ["bundled"]}
 rustix = {version = "1", default-features = false, features = ["fs", "std"]}
 serde = {version = "1", features = ["derive"]}
-serde_json = "1"
+serde_json = "1.0.157"
 tauri = "2"
 tauri-build = "2"
 tauri-plugin-opener = "2.7"
