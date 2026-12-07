@@ -63,7 +63,7 @@ impl Schedule {
 }
 
 pub fn local_now() -> (u8, u16) {
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
     let weekday = u8::try_from(now.weekday().to_monday_zero_offset()).unwrap_or(0);
     let minute = u16::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute())).unwrap_or(0);
     (weekday, minute)
