@@ -1,0 +1,19 @@
+apps/desktop/src/lint.test.ts
+  s_daaf2713d2aa47::t_53173638817bce 10-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b1035685a5399390f87eca77331879ec2c899249",
+  "prompts": {},
+  "sessions": {
+    "s_daaf2713d2aa47": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3cf0759b-950c-48e9-9b07-4c1b08349ce9",
+        "model": "unknown"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
