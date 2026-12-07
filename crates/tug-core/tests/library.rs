@@ -333,7 +333,7 @@ async fn limited(max_active: u32) -> Library {
 
 // Hours that hold the present local minute, or that start two hours from now.
 fn hours(open: bool) -> Schedule {
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
     let minute = i32::from(now.hour()) * 60 + i32::from(now.minute());
     let shift =
         |by: i32| u16::try_from((minute + by).rem_euclid(i32::from(MINUTES_PER_DAY))).unwrap();
