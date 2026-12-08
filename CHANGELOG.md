@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.2](https://github.com/andymai/tug/compare/v0.47.1...v0.47.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** bump minimatch to 11.0.10 for GHSA-3924-r96c-gp9w ([#216](https://github.com/andymai/tug/issues/216)) ([8b39d39](https://github.com/andymai/tug/commit/8b39d39588d2120fde9a463785f833e397e8462f))
+
 ## [0.47.1](https://github.com/andymai/tug/compare/v0.47.0...v0.47.1) (2026-11-17)
 
 
