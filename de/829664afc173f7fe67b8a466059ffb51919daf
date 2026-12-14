@@ -1,0 +1,21 @@
+crates/tug-core/src/origin.rs
+  s_0a66cc79bb2a32::t_9c01fd60b31552 174-177
+  s_0a66cc79bb2a32::t_c1c71c24d1f106 169-173,178
+  s_0a66cc79bb2a32::t_4821c0e2a24768 28-29,33,90-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "de829664afc173f7fe67b8a466059ffb51919daf",
+  "prompts": {},
+  "sessions": {
+    "s_0a66cc79bb2a32": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e55f244f-e962-4c68-a3ef-4d4d143eefbc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
