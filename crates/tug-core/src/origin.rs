@@ -25,10 +25,12 @@ fn present(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
+// `HeaderValue::from_str` refuses non-ASCII text since http 1.6. `from_bytes` still
+// takes it as obs-text, as browsers send it, and still refuses control characters.
 fn header(value: Option<&str>, error: OriginError) -> Result<Option<String>, OriginError> {
     present(value)
         .map(|value| {
-            HeaderValue::from_str(value)
+            HeaderValue::from_bytes(value.as_bytes())
                 .map(|_| value.to_owned())
                 .map_err(|_| error)
         })
@@ -85,7 +87,11 @@ impl Origin {
         {
             headers.insert(REFERER, value);
         }
-        if let Some(Ok(mut value)) = self.cookies.as_deref().map(HeaderValue::from_str) {
+        if let Some(Ok(mut value)) = self
+            .cookies
+            .as_deref()
+            .map(|cookies| HeaderValue::from_bytes(cookies.as_bytes()))
+        {
             value.set_sensitive(true);
             headers.insert(COOKIE, value);
         }
@@ -159,5 +165,15 @@ mod tests {
         assert!(headers[COOKIE].is_sensitive());
         assert!(!headers.contains_key(http::header::USER_AGENT));
         assert!(!format!("{origin:?}").contains("abc123"));
+    }
+
+    #[test]
+    fn non_ascii_text_is_kept_and_sent_as_its_utf8_bytes() {
+        let origin = Origin::new(None, Some("caf\u{e9}=1"), Some("\u{feff}Tug/1")).unwrap();
+        assert_eq!(origin.user_agent(), Some("\u{feff}Tug/1"));
+        assert_eq!(
+            origin.headers()[COOKIE].as_bytes(),
+            "caf\u{e9}=1".as_bytes()
+        );
     }
 }
