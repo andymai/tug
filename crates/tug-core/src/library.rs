@@ -580,11 +580,15 @@ impl Library {
 
     pub fn update_settings(&self, settings: Settings) -> Result<(), LibraryError> {
         settings.validate()?;
+        // The store lock puts the saves in order. `settings` is locked only for the
+        // swap, because the window's thread reads it.
+        let store = self.store()?;
+        settings.save(&store)?;
         let mut in_use = self.settings.lock().map_err(|_| LibraryError::Poisoned)?;
-        settings.save(&*self.store()?)?;
         self.limiter.set(settings.speed_limit_now());
         *in_use = settings;
         drop(in_use);
+        drop(store);
         Ok(())
     }
 
@@ -773,7 +777,6 @@ impl Library {
     pub async fn tick(&self) -> Result<Tick, LibraryError> {
         let mut live = Vec::new();
         let mut ended = Vec::new();
-        let mut settled = Vec::new();
         let mut error = None;
         let mut running = self.running.lock().await;
         let unsaved = std::mem::take(&mut *self.unsaved());
@@ -782,18 +785,26 @@ impl Library {
                 error.get_or_insert_with(|| e.to_string());
             }
             if !self.stopping().contains_key(&id) {
-                settled.push(id);
+                self.news().settled.push(id);
             }
         }
         for (&id, entry) in running.iter_mut() {
             let progress = entry.transfer.progress();
-            self.keep_learned(id, entry.transfer.take_torrent())?;
+            if let Err(e) = self.keep_learned(id, entry.transfer.take_torrent()) {
+                error.get_or_insert_with(|| e.to_string());
+            }
             if !entry.file_recorded
                 && let Some(file) = &progress.file
             {
-                self.store()?.set_file(id, file)?;
-                entry.file_recorded = true;
-                self.changed(id);
+                match self.keep_file(id, file) {
+                    Ok(()) => {
+                        entry.file_recorded = true;
+                        self.changed(id);
+                    }
+                    Err(e) => {
+                        error.get_or_insert_with(|| e.to_string());
+                    }
+                }
             }
             if matches!(progress.phase, Phase::Done | Phase::Failed | Phase::Stopped) {
                 ended.push(id);
@@ -812,7 +823,7 @@ impl Library {
                 error.get_or_insert_with(|| e.to_string());
             }
             if !self.unsaved().contains_key(&id) {
-                settled.push(id);
+                self.news().settled.push(id);
             }
         }
         let settings = {
@@ -828,13 +839,12 @@ impl Library {
             error.get_or_insert_with(|| e.to_string());
         }
         let news = std::mem::take(&mut *self.news());
-        settled.extend(news.settled);
         let mut changed = news.changed;
         changed.sort_unstable();
         changed.dedup();
         Ok(Tick {
             live,
-            settled,
+            settled: news.settled,
             changed,
             error,
         })
@@ -1107,6 +1117,11 @@ impl Library {
         Ok(())
     }
 
+    fn keep_file(&self, id: DownloadId, file: &Path) -> Result<(), LibraryError> {
+        self.store()?.set_file(id, file)?;
+        Ok(())
+    }
+
     fn keep_learned(
         &self,
         id: DownloadId,
@@ -1220,7 +1235,11 @@ impl Library {
             }
             let unsaved = self.unsaved().remove(&id);
             if let Some(end) = unsaved {
-                self.save_end(id, end)?;
+                if let Err(e) = self.save_end(id, end)
+                    && self.stopping().contains_key(&id)
+                {
+                    return Err(e);
+                }
                 self.news().settled.push(id);
                 return Ok(running);
             }
@@ -1400,8 +1419,18 @@ mod tests {
     }
 
     async fn running(lab: &LabServer, dir: &Path, library: &Library, seed: u32) -> DownloadId {
+        running_at(lab, dir, library, seed, "1M").await
+    }
+
+    async fn running_at(
+        lab: &LabServer,
+        dir: &Path,
+        library: &Library,
+        seed: u32,
+        rate: &str,
+    ) -> DownloadId {
         let url = lab
-            .url(&format!("/gen/4M/{seed}.bin?seed={seed}&rate=1M"))
+            .url(&format!("/gen/4M/{seed}.bin?seed={seed}&rate={rate}"))
             .parse()
             .unwrap();
         let id = library.add(url, dir).await.unwrap();
@@ -1555,6 +1584,49 @@ mod tests {
         assert_eq!(library.tick().await.unwrap().settled, [id]);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rename_goes_on_when_only_the_history_of_an_end_is_refused() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = running(&lab, dir.path(), &library, 16).await;
+        library.store().unwrap().refuse_writes(true);
+        tick_until_it_fails(&library).await;
+        library.store().unwrap().refuse_writes(false);
+        library.store().unwrap().break_events();
+        library.rename(id, "renamed.bin").await.unwrap();
+        assert!(dir.path().join("renamed.bin").exists());
+        assert_eq!(library.tick().await.unwrap().settled, [id]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tick_reports_an_end_that_it_saved_when_another_write_is_refused() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let slow = running_at(&lab, dir.path(), &library, 17, "100K").await;
+        let ended = running(&lab, dir.path(), &library, 18).await;
+        library.store().unwrap().refuse_writes(true);
+        tick_until_it_fails(&library).await;
+        library.store().unwrap().refuse_writes(false);
+        library.store().unwrap().refuse_file(slow);
+        library
+            .running
+            .lock()
+            .await
+            .get_mut(&slow)
+            .unwrap()
+            .file_recorded = false;
+        let tick = library.tick().await.unwrap();
+        assert_eq!(tick.settled, [ended]);
+        assert!(tick.error.is_some(), "the file name was refused");
+        assert_eq!(tick.live.len(), 1, "the slow one still runs");
+    }
+
     #[tokio::test]
     async fn an_add_that_cannot_be_saved_whole_leaves_no_download() {
         let library = Library::open(Store::open_in_memory().unwrap())
@@ -1603,17 +1675,35 @@ mod tests {
             speed_limit: Some(5000),
             ..Settings::default()
         };
-        let saved = || Settings::load(&library.store().unwrap()).unwrap();
         std::thread::scope(|scope| {
             let in_use = library.settings.lock().unwrap();
             let update = scope.spawn(|| library.update_settings(limited.clone()));
             std::thread::sleep(Duration::from_millis(100));
-            assert_eq!(saved().speed_limit, None, "saved before its turn");
+            assert!(
+                library.store.try_lock().is_err(),
+                "another save could come between the two"
+            );
             drop(in_use);
             update.join().unwrap().unwrap();
         });
-        assert_eq!(saved(), limited);
+        let saved = Settings::load(&library.store().unwrap()).unwrap();
+        assert_eq!(saved, limited);
         assert_eq!(library.settings().unwrap(), limited);
+    }
+
+    #[tokio::test]
+    async fn settings_can_be_read_while_a_save_waits_for_the_store() {
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        std::thread::scope(|scope| {
+            let store = library.store().unwrap();
+            let update = scope.spawn(|| library.update_settings(Settings::default()));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(library.settings.try_lock().is_ok());
+            drop(store);
+            update.join().unwrap().unwrap();
+        });
     }
 
     #[tokio::test(flavor = "multi_thread")]

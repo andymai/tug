@@ -209,6 +209,9 @@ export interface Adding {
 
 const CLOSED: Adding = { open: false, text: "", busy: false, error: null, session: 0 };
 
+const withLines = (text: string, more: string): string =>
+  [text.trimEnd(), more].filter((part) => part !== "").join("\n");
+
 export type DownloadsStore = ReturnType<typeof createDownloadsStore>;
 
 export function createDownloadsStore(backend: Backend) {
@@ -841,8 +844,7 @@ export function createDownloadsStore(backend: Backend) {
       openAdd: (text = "") => {
         const { adding } = get();
         if (adding.open && !adding.busy) {
-          const joined = [adding.text.trimEnd(), text].filter((part) => part !== "").join("\n");
-          set({ adding: { ...adding, text: joined } });
+          set({ adding: { ...adding, text: withLines(adding.text, text) } });
         } else {
           set({ adding: { ...CLOSED, open: true, text, session: adding.session + 1 } });
         }
@@ -876,9 +878,16 @@ export function createDownloadsStore(backend: Backend) {
             : failed.length === 1
               ? `couldn't add ${shownLink(first.href)}: ${first.message}`
               : `couldn't add ${String(failed.length)} links: ${first.message}`;
+        // A newer form took the place of this one, so its links that failed go there.
+        const { adding } = get();
+        const returned = reason !== null && !ours() && adding.open && !adding.busy;
+        if (returned) {
+          const text = withLines(adding.text, failed.map(({ href }) => href).join("\n"));
+          set({ adding: { ...adding, text, error: reason } });
+        }
+        const notice = reason === null || returned ? {} : { notice: reason };
         if (added.length === 0) {
-          if (ours()) set({ adding: { ...get().adding, busy: false, error: reason } });
-          else if (reason !== null) set({ notice: reason });
+          set(ours() ? { adding: { ...get().adding, busy: false, error: reason } } : notice);
           return;
         }
         const { view, fresh } = get();
@@ -886,7 +895,7 @@ export function createDownloadsStore(backend: Backend) {
           ...(ours() ? { adding: { ...CLOSED, session } } : {}),
           fresh: [...fresh, ...added],
           view: view === "all" || view === "active" ? view : "all",
-          ...(reason === null ? {} : { notice: reason }),
+          ...notice,
         });
         await get().reload();
       },

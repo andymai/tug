@@ -327,7 +327,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         private(path)?;
         let conn = Connection::open(path)?;
-        use_wal(&conn)?;
+        use_wal(&conn, 1000)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
     }
@@ -800,6 +800,18 @@ impl Store {
     }
 
     #[cfg(test)]
+    pub(crate) fn refuse_file(&self, id: DownloadId) {
+        let trigger = format!(
+            "CREATE TRIGGER refuse_file BEFORE UPDATE OF file ON downloads WHEN NEW.id = {}
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            id.0
+        );
+        if let Err(e) = self.conn.execute_batch(&trigger) {
+            panic!("could not refuse the file: {e}");
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn refuse_writes(&self, refuse: bool) {
         if let Err(e) = self.conn.pragma_update(None, "query_only", refuse) {
             panic!("could not change query_only: {e}");
@@ -852,9 +864,10 @@ impl Store {
 
 // SQLite's own wait does not cover this change, so a Tug that opens a new
 // database at the same moment as another one tries again, for up to 5 seconds.
-fn use_wal(conn: &Connection) -> rusqlite::Result<()> {
+fn use_wal(conn: &Connection, retries: u32) -> rusqlite::Result<()> {
+    conn.busy_timeout(Duration::ZERO)?;
     let change = || conn.pragma_update(None, "journal_mode", "WAL");
-    for _ in 0..1000 {
+    for _ in 0..retries {
         match change() {
             Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
                 std::thread::sleep(Duration::from_millis(5));
@@ -1004,6 +1017,20 @@ mod tests {
             dir: PathBuf::from(dir),
             added: UNIX_EPOCH + Duration::from_millis(1_762_600_000_123),
         }
+    }
+
+    #[test]
+    fn a_locked_database_does_not_hold_up_each_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute_batch("CREATE TABLE a (b); BEGIN EXCLUSIVE")
+            .unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let started = std::time::Instant::now();
+        assert!(use_wal(&conn, 3).is_err());
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

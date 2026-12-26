@@ -569,6 +569,37 @@ describe("downloads store", () => {
     expect(store.getState().items.map((d) => d.name)).toEqual(["slow.iso"]);
   });
 
+  it("gives links that failed back to the form that took their place", async () => {
+    const backend = createMockBackend();
+    const finish: (() => void)[] = [];
+    const store = createDownloadsStore({
+      ...backend,
+      add: async (url, dir) => {
+        await new Promise<void>((resolve) => finish.push(resolve));
+        if (url.endsWith("good.iso")) return backend.add(url, dir);
+        throw new Error("the folder isn't there");
+      },
+    });
+    const [good, bad, dropped] = ["good", "bad", "dropped"].map((name) => `https://example.org/${name}.iso`) as [
+      string,
+      string,
+      string,
+    ];
+    store.getState().openAdd(`${good}\n${bad}`);
+    const pending = store.getState().addLinks([good, bad]);
+    store.getState().openAdd(dropped);
+    finish[0]?.();
+    await vi.waitFor(() => {
+      expect(finish).toHaveLength(2);
+    });
+    finish[1]?.();
+    await pending;
+    expect(store.getState().adding).toMatchObject({ open: true, busy: false, text: `${dropped}\n${bad}` });
+    expect(store.getState().adding.error).toContain("bad.iso: the folder isn't there");
+    expect(store.getState().notice).toBeNull();
+    expect(store.getState().items.map((d) => d.name)).toEqual(["good.iso"]);
+  });
+
   it("loads the history of the selected download only", async () => {
     const { store } = await ready();
     const fedora = store.getState().items.find((d) => d.name === "fedora.iso");
