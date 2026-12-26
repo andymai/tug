@@ -1,0 +1,40 @@
+apps/desktop/src/App.test.tsx
+  s_16e4c3aefa66e5::t_7a012192f1f8e3 244-245
+crates/tug-core/src/library.rs
+  s_16e4c3aefa66e5::t_08a66b2b5bccb2 1,1240,1652-1653,1667-1669,1673-1688,1690-1705,1710-1736,1738-1748,1750-1767
+  s_16e4c3aefa66e5::t_9b8b8f154f0763 794,1225
+  s_16e4c3aefa66e5::t_ee7ffb2903a131 586,726-727,789-790,795-797,1223-1224,1226,1238
+  s_16e4c3aefa66e5::t_4c053e1213a7b4 161,968,1221-1222,1227-1237,1239
+  s_16e4c3aefa66e5::t_82118326aa5e13 1384,1658-1666,1670,1689,1706-1709,1749
+  s_16e4c3aefa66e5::t_08ebcdc4d9c82b 1241,1671-1672,1737,1768
+apps/desktop/src/state/downloads.ts
+  s_16e4c3aefa66e5::t_4c053e1213a7b4 844-845,880-881,889
+crates/tug-core/src/store.rs
+  s_16e4c3aefa66e5::t_b9b9575082be79 832
+  s_16e4c3aefa66e5::t_08a66b2b5bccb2 125-130,820-831,833-836
+  s_16e4c3aefa66e5::t_471328f9dae9b6 837
+crates/tug-core/src/transfer.rs
+  s_16e4c3aefa66e5::t_aafdfa5b62be00 57
+  s_16e4c3aefa66e5::t_ee7ffb2903a131 224-235,237-238
+  s_16e4c3aefa66e5::t_08a66b2b5bccb2 212-223
+apps/desktop/src/components/LinkCapture.tsx
+  s_16e4c3aefa66e5::t_4c053e1213a7b4 20-22
+apps/desktop/src/state/downloads.test.ts
+  s_16e4c3aefa66e5::t_7a012192f1f8e3 572,597-598
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a985f34876c6bf0c6594db3b28b51cdca5dd776d",
+  "prompts": {},
+  "sessions": {
+    "s_16e4c3aefa66e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1e0bb5d-a6d5-415e-99cf-262d4d8a7573",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
