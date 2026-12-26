@@ -69,6 +69,12 @@ pub enum LibraryError {
     TorrentBusy,
 }
 
+impl LibraryError {
+    fn is_locked(&self) -> bool {
+        matches!(self, Self::Store(e) if e.is_locked())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cookies<'a> {
     Keep,
@@ -785,30 +791,19 @@ impl Library {
         let mut live = Vec::new();
         let mut ended = Vec::new();
         let mut error = None;
+        // Each write waits for a locked database, so the first one that finds it locked
+        // ends the writes of this tick. The next tick tries again.
+        let mut locked = false;
         let mut running = self.running.lock().await;
         if let Err(e) = self.save_all_unsaved() {
+            locked = e.is_locked();
             error.get_or_insert_with(|| e.to_string());
         }
         for (&id, entry) in running.iter_mut() {
             let progress = entry.transfer.progress();
-            let kept: Result<(), LibraryError> = entry
-                .transfer
-                .keep_torrent(|hash, torrent| Ok(self.store()?.set_torrent(id, hash, torrent)?));
-            if let Err(e) = kept {
+            if !locked && let Err(e) = self.keep_learned(id, entry, progress.file.as_deref()) {
+                locked = e.is_locked();
                 error.get_or_insert_with(|| e.to_string());
-            }
-            if !entry.file_recorded
-                && let Some(file) = &progress.file
-            {
-                match self.keep_file(id, file) {
-                    Ok(()) => {
-                        entry.file_recorded = true;
-                        self.changed(id);
-                    }
-                    Err(e) => {
-                        error.get_or_insert_with(|| e.to_string());
-                    }
-                }
             }
             if matches!(progress.phase, Phase::Done | Phase::Failed | Phase::Stopped) {
                 ended.push(id);
@@ -1131,6 +1126,30 @@ impl Library {
         Ok(())
     }
 
+    // Saves what a run learned since it started: the torrent of a magnet link, and the file.
+    fn keep_learned(
+        &self,
+        id: DownloadId,
+        entry: &mut Running,
+        file: Option<&Path>,
+    ) -> Result<(), LibraryError> {
+        let torrent: Result<(), LibraryError> = entry
+            .transfer
+            .keep_torrent(|hash, torrent| Ok(self.store()?.set_torrent(id, hash, torrent)?));
+        if torrent.as_ref().is_err_and(LibraryError::is_locked) {
+            return torrent;
+        }
+        let Some(file) = file.filter(|_| !entry.file_recorded) else {
+            return torrent;
+        };
+        let kept = self.keep_file(id, file);
+        if kept.is_ok() {
+            entry.file_recorded = true;
+            self.changed(id);
+        }
+        torrent.and(kept)
+    }
+
     fn keep_file(&self, id: DownloadId, file: &Path) -> Result<(), LibraryError> {
         self.store()?.set_file(id, file)?;
         Ok(())
@@ -1235,7 +1254,7 @@ impl Library {
             if !self.stopping().contains_key(&id) {
                 self.news().settled.push(id);
             }
-            let locked = matches!(&saved, Err(LibraryError::Store(e)) if e.is_locked());
+            let locked = saved.as_ref().is_err_and(LibraryError::is_locked);
             first = first.and(saved);
             if locked {
                 break;
@@ -1752,6 +1771,47 @@ mod tests {
         assert_eq!(library.tick().await.unwrap().error, None);
         let kept = library.store().unwrap().torrent(id).unwrap();
         assert_eq!(kept, Some(("00".to_owned(), b"meta".to_vec())));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tick_waits_once_for_a_locked_database() {
+        static TRIES: AtomicU32 = AtomicU32::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let library = Library::open(Store::open(&path).unwrap()).await.unwrap();
+        let ids = ["00", "01"].map(|hash| {
+            let url: Url = format!("magnet:?xt=urn:btih:{hash}").parse().unwrap();
+            insert(&library.store().unwrap(), url)
+        });
+        for id in ids {
+            let entry = Running {
+                transfer: Transfer::torrent_that_learned("00", b"meta"),
+                file_recorded: false,
+            };
+            library.running.lock().await.insert(id, entry);
+        }
+        library.store().unwrap().when_locked(|_| {
+            TRIES.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+
+        let other = Store::open(&path).unwrap();
+        other
+            .atomically(|| {
+                other.set_setting("held", "yes")?;
+                let tick = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(library.tick())
+                });
+                assert!(tick.unwrap().error.is_some());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(TRIES.load(Ordering::Relaxed), 1);
+
+        assert_eq!(library.tick().await.unwrap().error, None);
+        for id in ids {
+            assert!(library.store().unwrap().torrent(id).unwrap().is_some());
+        }
     }
 
     #[tokio::test]

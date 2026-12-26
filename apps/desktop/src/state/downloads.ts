@@ -876,14 +876,19 @@ export function createDownloadsStore(backend: Backend) {
             : failed.length === 1
               ? `couldn't add ${shownLink(first.href)}: ${first.message}`
               : `couldn't add ${String(failed.length)} links: ${first.message}`;
+        // A newer form covers the list, so the reason shows there too.
+        const late = () => {
+          const { adding } = get();
+          return adding.open && reason !== null ? { adding: { ...adding, error: reason } } : {};
+        };
         if (added.length === 0) {
           if (ours()) set({ adding: { ...get().adding, busy: false, error: reason } });
-          else if (reason !== null) set({ notice: reason });
+          else if (reason !== null) set({ notice: reason, ...late() });
           return;
         }
         const { view, fresh } = get();
         set({
-          ...(ours() ? { adding: { ...CLOSED, session } } : {}),
+          ...(ours() ? { adding: { ...CLOSED, session } } : late()),
           fresh: [...fresh, ...added],
           view: view === "all" || view === "active" ? view : "all",
           ...(reason === null ? {} : { notice: reason }),

@@ -594,8 +594,10 @@ describe("downloads store", () => {
     });
     finish[1]?.();
     await pending;
-    expect(store.getState().adding).toMatchObject({ open: true, busy: false, text: dropped, error: null });
-    expect(store.getState().notice).toContain("bad.iso: the folder isn't there");
+    const { adding, notice } = store.getState();
+    expect(adding).toMatchObject({ open: true, busy: false, text: dropped });
+    expect(adding.error, "the form covers the list").toContain("bad.iso: the folder isn't there");
+    expect(notice).toBe(adding.error);
     expect(store.getState().items.map((d) => d.name)).toEqual(["good.iso"]);
   });
 
