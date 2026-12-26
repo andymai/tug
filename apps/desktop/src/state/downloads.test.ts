@@ -569,7 +569,7 @@ describe("downloads store", () => {
     expect(store.getState().items.map((d) => d.name)).toEqual(["slow.iso"]);
   });
 
-  it("gives links that failed back to the form that took their place", async () => {
+  it("tells of a link that failed, and leaves the form that took its place", async () => {
     const backend = createMockBackend();
     const finish: (() => void)[] = [];
     const store = createDownloadsStore({
@@ -594,9 +594,8 @@ describe("downloads store", () => {
     });
     finish[1]?.();
     await pending;
-    expect(store.getState().adding).toMatchObject({ open: true, busy: false, text: `${dropped}\n${bad}` });
-    expect(store.getState().adding.error).toContain("bad.iso: the folder isn't there");
-    expect(store.getState().notice).toBeNull();
+    expect(store.getState().adding).toMatchObject({ open: true, busy: false, text: dropped, error: null });
+    expect(store.getState().notice).toContain("bad.iso: the folder isn't there");
     expect(store.getState().items.map((d) => d.name)).toEqual(["good.iso"]);
   });
 

@@ -241,7 +241,8 @@ describe("adding links", () => {
     await user.type(dialog.getByLabelText("Cookies"), "session=1");
     await user.click(dialog.getByRole("button", { name: "Add" }));
 
-    fireEvent.paste(document.body, { clipboardData: { getData: () => "https://example.org/next.iso" } });
+    const busy = dialog.getByRole("textbox", { name: "Links" });
+    fireEvent.paste(busy, { clipboardData: { getData: () => "https://example.org/next.iso" } });
     expect(dialog.getByRole("textbox", { name: "Links" })).toHaveValue("https://example.org/next.iso");
     await user.click(dialog.getByRole("button", { name: "Options" }));
     expect(dialog.getByLabelText("Cookies"), "the cookies were for the other site").toHaveValue("");

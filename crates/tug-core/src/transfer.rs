@@ -54,7 +54,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    const fn starting() -> Self {
+    pub(crate) const fn starting() -> Self {
         Self {
             phase: Phase::Starting,
             received: 0,
@@ -209,16 +209,33 @@ impl Transfer {
         }
     }
 
-    // A torrent's hash and .torrent file, once, when its run first learns them.
-    pub fn take_torrent(&self) -> Option<(String, Vec<u8>)> {
-        match &self.work {
-            Work::Http(_) => None,
-            Work::Torrent(run) => run
-                .learned
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+    #[cfg(test)]
+    pub(crate) fn torrent_that_learned(hash: &str, torrent: &[u8]) -> Self {
+        Self {
+            work: Work::Torrent(TorrentRun {
+                progress: Arc::new(Mutex::new(Progress::starting())),
+                learned: Arc::new(Mutex::new(Some((hash.to_owned(), torrent.to_vec())))),
+                stop: watch::channel(false).0,
+                task: tokio::spawn(async { Err(TransferError::Stopped) }),
+            }),
         }
+    }
+
+    // Gives `save` a torrent's hash and .torrent file, until a save succeeds.
+    pub fn keep_torrent<E>(
+        &self,
+        save: impl FnOnce(&str, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Work::Torrent(run) = &self.work else {
+            return Ok(());
+        };
+        let mut learned = run.learned.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((hash, torrent)) = &*learned {
+            save(hash, torrent)?;
+            *learned = None;
+        }
+        drop(learned);
+        Ok(())
     }
 
     pub fn set_speed_limit(&self, rate: Option<u64>) {

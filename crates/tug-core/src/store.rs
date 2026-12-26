@@ -122,6 +122,12 @@ pub enum StoreError {
     Private(#[from] io::Error),
 }
 
+impl StoreError {
+    pub(crate) fn is_locked(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DownloadId(i64);
 
@@ -808,6 +814,24 @@ impl Store {
         );
         if let Err(e) = self.conn.execute_batch(&trigger) {
             panic!("could not refuse the file: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_setting(&self, key: &str) {
+        let trigger = format!(
+            "CREATE TRIGGER refuse_setting BEFORE INSERT ON settings WHEN NEW.key = '{key}'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        );
+        if let Err(e) = self.conn.execute_batch(&trigger) {
+            panic!("could not refuse the setting: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn when_locked(&mut self, tries: fn(i32) -> bool) {
+        if let Err(e) = self.conn.busy_handler(Some(tries)) {
+            panic!("could not set the busy handler: {e}");
         }
     }
 
