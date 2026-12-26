@@ -708,6 +708,11 @@ impl Library {
 
     pub async fn resume(&self, id: DownloadId) -> Result<(), LibraryError> {
         let mut running = self.running.lock().await;
+        // A failure keeps its outcome, so it has to be saved before its retry.
+        let failed = self.stopping().get(&id) == Some(&DownloadState::Failed);
+        if failed {
+            self.save_unsaved(id)?;
+        }
         let download = self.get(id)?;
         if download.state == DownloadState::Done || running.contains_key(&id) {
             return Ok(());
@@ -819,12 +824,17 @@ impl Library {
         drop(running);
         for (entry, settling) in finished {
             let id = settling.id;
-            if let Err(e) = self.settle(settling, entry.transfer).await {
+            let end = self.end(id, entry.transfer).await;
+            let running = self.running.lock().await;
+            if let Err(e) = self.record_end(settling, end) {
                 error.get_or_insert_with(|| e.to_string());
             }
-            if !self.unsaved().contains_key(&id) {
+            // Under the run lock, or a rename that saves this end at the same time
+            // could report it too.
+            if !self.stopping().contains_key(&id) {
                 self.news().settled.push(id);
             }
+            drop(running);
         }
         let settings = {
             let in_use = self.settings.lock().map_err(|_| LibraryError::Poisoned)?;
@@ -1211,12 +1221,28 @@ impl Library {
             Ok(event) => event,
             Err(e) => {
                 self.unsaved().insert(id, ended);
+                self.settled.notify_waiters();
                 return Err(e);
             }
         };
         self.stopping().remove(&id);
         self.settled.notify_waiters();
         Ok(self.store()?.add_event(id, &event)?)
+    }
+
+    // Tries again to save an end that the database refused. False when none waits.
+    fn save_unsaved(&self, id: DownloadId) -> Result<bool, LibraryError> {
+        let unsaved = self.unsaved().remove(&id);
+        let Some(end) = unsaved else {
+            return Ok(false);
+        };
+        if let Err(e) = self.save_end(id, end)
+            && self.stopping().contains_key(&id)
+        {
+            return Err(e);
+        }
+        self.news().settled.push(id);
+        Ok(true)
     }
 
     // The run lock, once the download isn't settling: a call that changes its row
@@ -1233,14 +1259,7 @@ impl Library {
             if !self.stopping().contains_key(&id) {
                 return Ok(running);
             }
-            let unsaved = self.unsaved().remove(&id);
-            if let Some(end) = unsaved {
-                if let Err(e) = self.save_end(id, end)
-                    && self.stopping().contains_key(&id)
-                {
-                    return Err(e);
-                }
-                self.news().settled.push(id);
+            if self.save_unsaved(id)? {
                 return Ok(running);
             }
             drop(running);
@@ -1566,6 +1585,79 @@ mod tests {
         library.remove(id, true).await.unwrap();
         assert!(library.list().unwrap().is_empty());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_that_waits_for_an_end_fails_when_it_cannot_be_saved() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = running(&lab, dir.path(), &library, 19).await;
+        let settle = library.hold_at("settle");
+        let waits = library.hold_at("waits");
+        let race = async {
+            tokio::join!(
+                library.pause(id),
+                async {
+                    settle.reached().await;
+                    library.remove(id, true).await
+                },
+                async {
+                    waits.reached().await;
+                    library.store().unwrap().refuse_writes(true);
+                    waits.release();
+                    settle.release();
+                },
+            )
+        };
+        let (paused, removed, ()) = tokio::time::timeout(Duration::from_secs(10), race)
+            .await
+            .expect("the removal must not wait for good");
+        assert!(paused.is_err());
+        assert!(removed.is_err());
+
+        library.store().unwrap().refuse_writes(false);
+        library.remove(id, true).await.unwrap();
+        assert!(library.list().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_of_a_failure_that_was_not_saved_starts_the_download_again() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = running(&lab, dir.path(), &library, 20).await;
+        library.store().unwrap().refuse_writes(true);
+        library.running.lock().await[&id].transfer.stop();
+        tick_until_it_fails(&library).await;
+        assert!(library.resume(id).await.is_err(), "the retry has no effect");
+
+        library.store().unwrap().refuse_writes(false);
+        library.resume(id).await.unwrap();
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Downloading);
+        assert_eq!(library.tick().await.unwrap().settled, [id]);
+        let events = library.events(id).unwrap();
+        assert!(events.iter().any(|e| e.kind == EventKind::Failed));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_leaves_a_download_whose_finish_was_not_saved() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = running(&lab, dir.path(), &library, 21).await;
+        library.store().unwrap().refuse_writes(true);
+        tick_until_it_fails(&library).await;
+        library.store().unwrap().refuse_writes(false);
+        library.resume(id).await.unwrap();
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Done);
+        assert_eq!(library.tick().await.unwrap().settled, [id]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
