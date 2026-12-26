@@ -6,7 +6,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
@@ -92,8 +92,6 @@ const MIGRATIONS: &[&str] = &[
 
 // The search table's names come from Rust, so it fills the table when it adds it.
 const SEARCH_SCHEMA: i64 = 5;
-
-const BUSY_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -339,7 +337,7 @@ impl Store {
     }
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
-        conn.busy_timeout(BUSY_WAIT)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn)?;
         // A finished download needs no cookies, also when a crash came between
@@ -643,13 +641,13 @@ impl Store {
         id: DownloadId,
         received: u64,
         size: Option<u64>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<(), StoreError> {
         let size = size.map(to_sql_int).transpose()?;
-        let changed = self.conn.execute(
+        self.conn.execute(
             "UPDATE downloads SET received = ?2, size = ?3 WHERE id = ?1 AND state = 'downloading'",
             params![id.0, to_sql_int(received)?, size],
         )?;
-        Ok(changed > 0)
+        Ok(())
     }
 
     pub fn set_file(&self, id: DownloadId, file: &Path) -> Result<bool, StoreError> {
@@ -853,20 +851,18 @@ impl Store {
 }
 
 // SQLite's own wait does not cover this change, so a Tug that opens a new
-// database at the same moment as another one tries again.
+// database at the same moment as another one tries again, for up to 5 seconds.
 fn use_wal(conn: &Connection) -> rusqlite::Result<()> {
-    let until = Instant::now() + BUSY_WAIT;
-    loop {
-        match conn.pragma_update(None, "journal_mode", "WAL") {
-            Err(e)
-                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
-                    && Instant::now() < until =>
-            {
+    let change = || conn.pragma_update(None, "journal_mode", "WAL");
+    for _ in 0..1000 {
+        match change() {
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             done => return done,
         }
     }
+    change()
 }
 
 // The origins table holds browser cookies: the database and its WAL files are
@@ -1033,6 +1029,16 @@ mod tests {
                 other.join().unwrap().unwrap();
             });
         }
+    }
+
+    #[test]
+    fn a_file_that_is_no_database_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        std::fs::write(&path, "x".repeat(4096)).unwrap();
+        let start = std::time::Instant::now();
+        assert!(matches!(Store::open(&path), Err(StoreError::Sqlite(_))));
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
