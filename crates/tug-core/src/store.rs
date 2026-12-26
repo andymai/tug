@@ -641,21 +641,6 @@ impl Store {
         Ok(changed > 0)
     }
 
-    // A snapshot of a running download can be older than the numbers it ended with.
-    pub fn set_live_progress(
-        &self,
-        id: DownloadId,
-        received: u64,
-        size: Option<u64>,
-    ) -> Result<(), StoreError> {
-        let size = size.map(to_sql_int).transpose()?;
-        self.conn.execute(
-            "UPDATE downloads SET received = ?2, size = ?3 WHERE id = ?1 AND state = 'downloading'",
-            params![id.0, to_sql_int(received)?, size],
-        )?;
-        Ok(())
-    }
-
     pub fn set_file(&self, id: DownloadId, file: &Path) -> Result<bool, StoreError> {
         self.atomically(|| {
             let changed = self.conn.execute(

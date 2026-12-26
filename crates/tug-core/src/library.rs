@@ -859,12 +859,17 @@ impl Library {
         })
     }
 
-    pub fn record_progress(&self, live: &[(DownloadId, Progress)]) -> Result<(), LibraryError> {
+    // Reads the numbers under the run lock. The numbers of an earlier tick can be
+    // older than the ones that a pause saved.
+    pub async fn record_progress(&self) -> Result<(), LibraryError> {
+        let running = self.running.lock().await;
         let store = self.store()?;
-        for (id, progress) in live {
-            store.set_live_progress(*id, progress.received, progress.total)?;
+        for (&id, entry) in running.iter() {
+            let progress = entry.transfer.progress();
+            store.set_progress(id, progress.received, progress.total)?;
         }
         drop(store);
+        drop(running);
         Ok(())
     }
 
@@ -1861,23 +1866,53 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_old_snapshot_does_not_replace_the_last_numbers() {
+    async fn progress_is_saved_only_while_a_download_runs() {
         let lab = LabServer::start(Config::default()).await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(Store::open_in_memory().unwrap())
             .await
             .unwrap();
         let id = running(&lab, dir.path(), &library, 15).await;
-        let mut live = library.tick().await.unwrap().live;
-        live[0].1.received = 1;
-        library.record_progress(&live).unwrap();
-        assert_eq!(library.get(id).unwrap().received, 1, "saved while it runs");
+        library.store().unwrap().set_progress(id, 1, None).unwrap();
+        library.record_progress().await.unwrap();
+        let saved = library.get(id).unwrap();
+        assert!(saved.received > 1);
+        assert_eq!(saved.size, Some(4 << 20));
 
         library.pause(id).await.unwrap();
-        let last = library.get(id).unwrap().received;
-        assert!(last > 1);
-        library.record_progress(&live).unwrap();
-        assert_eq!(library.get(id).unwrap().received, last);
+        library.store().unwrap().set_progress(id, 1, None).unwrap();
+        library.record_progress().await.unwrap();
+        assert_eq!(library.get(id).unwrap().received, 1);
+    }
+
+    #[tokio::test]
+    async fn an_add_keeps_one_limit_of_its_own() {
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let limits = [(Some(3), None), (None, Some(5000))];
+        for (connections, speed_limit) in limits {
+            let options = AddOptions {
+                paused: true,
+                connections,
+                speed_limit,
+                ..AddOptions::default()
+            };
+            let id = library
+                .add_with(
+                    "https://example.org/a.bin".parse().unwrap(),
+                    Path::new("/d"),
+                    &Origin::default(),
+                    options,
+                )
+                .await
+                .unwrap();
+            let added = library.get(id).unwrap();
+            assert_eq!(
+                (added.connections, added.speed_limit),
+                (connections, speed_limit)
+            );
+        }
     }
 
     #[tokio::test]
