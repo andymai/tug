@@ -1,0 +1,39 @@
+apps/desktop/src/components/AddDialog.tsx
+  s_16e4c3aefa66e5::t_c6c64f76abf497 350,371
+crates/tug-core/src/store.rs
+  s_16e4c3aefa66e5::t_f89a16c64b4d45 9,12,96-97,332,342,855-868,1035,1062
+  s_16e4c3aefa66e5::t_8501074de20cf7 361-364,372-373
+  s_16e4c3aefa66e5::t_4972a81c8588be 1016,1110,1170,1373
+  s_16e4c3aefa66e5::t_bc1da837591ba9 11,87-89,360,365-371,392-402,405-408,411-419,497-501,577-587,613-623,640-650,655-670,804-810,812-813,820-823,825-826,869,895-896,1036,1055,1072,1085-1088,1099
+  s_16e4c3aefa66e5::t_9437191093208f 86,870-871,1020-1034,1037-1054,1056-1061,1063-1071,1073-1084,1089-1098,1100
+crates/tug-core/src/settings.rs
+  s_16e4c3aefa66e5::t_bc1da837591ba9 883-885
+  s_16e4c3aefa66e5::t_c89f6b42e54a98 886,895-896
+crates/tug-core/src/library.rs
+  s_16e4c3aefa66e5::t_bc1da837591ba9 121,159-161,196,236,247,486-487,489-490,525,529-530,537,542-546,548-567,583,586-587,727,776-777,779-787,814-816,818-822,846,949-952,1171,1181-1192,1194-1202,1204,1212,1219-1225,1278,1282,1284-1293,1295-1296,1298-1316,1459-1617
+  s_16e4c3aefa66e5::t_b4bd6c2af32cf6 488
+  s_16e4c3aefa66e5::t_79f07166f1a461 1618
+apps/desktop/src/App.test.tsx
+  s_16e4c3aefa66e5::t_c6c64f76abf497 234-240,242-246,248-250
+  s_16e4c3aefa66e5::t_b33a13e1e002c8 241,247
+apps/desktop/src/state/downloads.ts
+  s_16e4c3aefa66e5::t_b4bd6c2af32cf6 843
+apps/desktop/src/state/downloads.test.ts
+  s_16e4c3aefa66e5::t_b4bd6c2af32cf6 548-571
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9acd84dfc57bfcea43b47a75d8437e59910ea0a0",
+  "prompts": {},
+  "sessions": {
+    "s_16e4c3aefa66e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1e0bb5d-a6d5-415e-99cf-262d4d8a7573",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
