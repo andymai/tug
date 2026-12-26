@@ -55,6 +55,14 @@ id = "RUSTSEC-2026-0293"
 ignoreUntil = 2027-03-01
 reason = "ringbuf 0.4 via librqbit-utp 0.7 (mdm-torrent): every ring buffer there holds u8, which has no Drop to panic, the only path to the double free; removed when librqbit-utp moves to ringbuf 0.5"
 
+# mdm-engine holds QuickJS for one job: a proxy auto-config script (pac.rs), which
+# runs only when Options.proxy is Proxy::Pac. engine_options in transfer.rs leaves
+# the proxy at its default, none, so no script reaches the engine.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0709"
+ignoreUntil = 2027-03-01
+reason = "rquickjs-sys 0.14 via mdm-engine: the engine runs JavaScript only for a proxy auto-config script, and Tug never sets a proxy; removed when mdm-engine moves to rquickjs 0.15"
+
 # The MDM engine reaches chrono twice: librqbit-dht 9.1 (rqbit's DHT, under
 # mdm-torrent) and suppaftp 12 (mdm-engine's FTP client). Tug never names chrono.
 [[IgnoredVulns]]
