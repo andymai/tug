@@ -545,6 +545,30 @@ describe("downloads store", () => {
     expect(store.getState().items.map((d) => d.name)).toEqual(["slow.iso"]);
   });
 
+  it("keeps a link that comes in while the dialog adds others", async () => {
+    const backend = createMockBackend();
+    let finish: () => void = () => undefined;
+    const store = createDownloadsStore({
+      ...backend,
+      add: async (url, dir) => {
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return backend.add(url, dir);
+      },
+    });
+    store.getState().openAdd("https://example.org/slow.iso");
+    const { session } = store.getState().adding;
+    const pending = store.getState().addLinks(["https://example.org/slow.iso"]);
+    store.getState().openAdd("https://example.org/dropped.iso");
+    const dropped = { open: true, busy: false, text: "https://example.org/dropped.iso", session: session + 1 };
+    expect(store.getState().adding).toMatchObject(dropped);
+    finish();
+    await pending;
+    expect(store.getState().adding).toMatchObject(dropped);
+    expect(store.getState().items.map((d) => d.name)).toEqual(["slow.iso"]);
+  });
+
   it("loads the history of the selected download only", async () => {
     const { store } = await ready();
     const fedora = store.getState().items.find((d) => d.name === "fedora.iso");

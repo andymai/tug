@@ -880,6 +880,10 @@ mod tests {
         store.set_setting(CONFIRM_CAPTURES, "sometimes").unwrap();
         store.set_setting(SCHEDULE, "0 60 420").unwrap();
         store.set_setting(SLOW_HOURS, "0 127 540 1020").unwrap();
+        store
+            .set_setting(DOWNLOAD_DIR, "/home/u/kept as text")
+            .unwrap();
+        store.set_setting_bytes(MAX_ACTIVE_KEY, b"\xff").unwrap();
         let loaded = Settings::load(&store).unwrap();
         assert_eq!((loaded.schedule, loaded.slow_hours), (None, None));
         assert_eq!(loaded.excluded_sites, vec!["example.org".to_owned()]);
@@ -888,6 +892,8 @@ mod tests {
             (loaded.connections, loaded.speed_limit),
             (DEFAULT_CONNECTIONS, None)
         );
+        assert_eq!(loaded.download_dir, Path::new("/home/u/kept as text"));
+        assert_eq!(loaded.max_active, Settings::default().max_active);
     }
 
     #[test]

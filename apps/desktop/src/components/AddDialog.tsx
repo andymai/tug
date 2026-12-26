@@ -347,6 +347,7 @@ function AddForm({ titleId }: { titleId: string }) {
 
 export function AddDialog() {
   const open = useDownloads((s) => s.adding.open);
+  const session = useDownloads((s) => s.adding.session);
   const closeAdd = useDownloads((s) => s.closeAdd);
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -367,7 +368,7 @@ export function AddDialog() {
       }}
       className="m-auto w-[min(560px,calc(100vw-48px))] rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog"
     >
-      {open && <AddForm titleId={titleId} />}
+      {open && <AddForm key={session} titleId={titleId} />}
     </dialog>
   );
 }

@@ -840,7 +840,7 @@ export function createDownloadsStore(backend: Backend) {
 
       openAdd: (text = "") => {
         const { adding } = get();
-        if (adding.open) {
+        if (adding.open && !adding.busy) {
           const joined = [adding.text.trimEnd(), text].filter((part) => part !== "").join("\n");
           set({ adding: { ...adding, text: joined } });
         } else {
