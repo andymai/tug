@@ -103,6 +103,42 @@ async fn intervals_below_the_floor_are_raised_to_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_slow_tick_leaves_the_interval_before_the_next_batch() {
+    let lab = LabServer::start(Config::default()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Arc::new(
+        Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap(),
+    );
+    let settle = library.hold_at("settle");
+    let interval = Duration::from_secs(1);
+    let stream = ProgressStream::spawn(
+        Arc::clone(&library),
+        StreamOptions {
+            interval,
+            persist_every: 20,
+        },
+    );
+    let mut rx = stream.subscribe();
+    let url = lab.url("/gen/64K/a.bin?seed=3").parse().unwrap();
+    let id = library.add(url, dir.path()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), settle.reached())
+        .await
+        .unwrap();
+    tokio::time::sleep(interval + interval / 5).await;
+    rx.borrow_and_update();
+    settle.release();
+
+    rx.changed().await.unwrap();
+    let slow = Instant::now();
+    assert_eq!(rx.borrow_and_update().settled, [id]);
+    rx.changed().await.unwrap();
+    let gap = slow.elapsed();
+    assert!(gap >= interval / 2, "the next batch came after {gap:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reader_that_looks_late_still_gets_each_settled_download() {
     let lab = LabServer::start(Config::default()).await.unwrap();
     let dir = tempfile::tempdir().unwrap();

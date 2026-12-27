@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
 
 use crate::library::Library;
 use crate::store::DownloadId;
@@ -90,14 +89,12 @@ async fn run(
     tx: watch::Sender<Arc<Batch>>,
     settled: broadcast::Sender<DownloadId>,
 ) {
-    let mut ticker = tokio::time::interval(options.interval.max(MIN_INTERVAL));
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let interval = options.interval.max(MIN_INTERVAL);
     let persist_every = u64::from(options.persist_every.max(1));
     let mut speeds: HashMap<DownloadId, Smoother> = HashMap::new();
     let mut seq: u64 = 0;
     let mut revision: u64 = 0;
     loop {
-        ticker.tick().await;
         seq += 1;
         let now = Instant::now();
         let batch = match library.tick().await {
@@ -149,6 +146,7 @@ async fn run(
             let _readers = settled.send(id);
         }
         tx.send_replace(Arc::new(batch));
+        tokio::time::sleep(interval).await;
     }
 }
 
