@@ -219,7 +219,7 @@ impl Library {
                 }
             }
         }
-        library.pump().await?;
+        library.start_queued().await;
         Ok(library)
     }
 
@@ -245,14 +245,14 @@ impl Library {
     ) -> Result<DownloadId, LibraryError> {
         let id = self.insert(url, dir, origin, &options, None)?;
         if !options.paused {
-            self.start_added().await;
+            self.start_queued().await;
         }
         Ok(id)
     }
 
-    // The download is in the queue already, so an error here must not look like an
-    // add that failed. The next tick tries again and tells the reason.
-    async fn start_added(&self) {
+    // The downloads are in the queue already, so an error here must not look like an add
+    // or an opening that failed. The next tick tries again and tells the reason.
+    async fn start_queued(&self) {
         let _ = self.pump().await;
     }
 
@@ -466,7 +466,7 @@ impl Library {
         dir: &Path,
     ) -> Result<DownloadId, LibraryError> {
         let id = self.insert_torrent(source, dir, false).await?;
-        self.start_added().await;
+        self.start_queued().await;
         Ok(id)
     }
 
@@ -1859,6 +1859,32 @@ mod tests {
         assert!(tick.settled.is_empty() && tick.error.is_some());
 
         assert_eq!(library.tick().await.unwrap().settled, ids);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_library_opens_when_the_database_refuses_a_start() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let url = lab.url("/gen/4M/a.bin?seed=37&rate=1M").parse().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let new = NewDownload {
+            url,
+            dir: dir.path().to_owned(),
+            added: SystemTime::now(),
+        };
+        let id = store.insert(&new).unwrap();
+        store.refuse_state(DownloadState::Downloading, true);
+
+        let library = Library::open(store).await.unwrap();
+        let tick = library.tick().await.unwrap();
+        assert!(tick.error.is_some_and(|e| e.contains("refused")));
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Queued);
+        library
+            .store()
+            .unwrap()
+            .refuse_state(DownloadState::Downloading, false);
+        library.tick().await.unwrap();
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Downloading);
     }
 
     #[tokio::test]
