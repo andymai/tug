@@ -408,6 +408,14 @@ describe("downloads store", () => {
     await store.getState().saveSettings({ connections: 0 });
     await store.getState().chooseFolder();
     expect(store.getState().settingsError).toMatch(/between 1 and 32/);
+
+    fail = true;
+    const failed = store.getState().chooseFolder();
+    const refused = store.getState().saveSettings({ connections: 0 });
+    await Promise.all([failed, refused]);
+    fail = false;
+    await store.getState().chooseFolder();
+    expect(store.getState().settingsError, "a change refused after the chooser failed").toMatch(/between 1 and 32/);
   });
 
   it("keeps a chosen folder when a change was queued after it", async () => {
