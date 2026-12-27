@@ -836,7 +836,7 @@ impl Library {
             // Under the run lock, or a rename that saves this end at the same time
             // could report it too.
             if !self.stopping().contains_key(&id) {
-                self.news().settled.push(id);
+                self.report(id);
             }
             drop(running);
         }
@@ -912,7 +912,7 @@ impl Library {
                 let reason = e.to_string();
                 let store = self.store()?;
                 store.set_state(id, DownloadState::Failed, Some(&reason), now)?;
-                self.news().settled.push(id);
+                self.report(id);
                 store.add_event(
                     id,
                     &event(
@@ -990,6 +990,14 @@ impl Library {
 
     fn changed(&self, id: DownloadId) {
         self.news().changed.push(id);
+    }
+
+    // Once in a tick: an alert shows the state that the download has by then.
+    fn report(&self, id: DownloadId) {
+        let mut news = self.news();
+        if !news.settled.contains(&id) {
+            news.settled.push(id);
+        }
     }
 
     fn hold_queue(&self) -> Result<(), LibraryError> {
@@ -1073,7 +1081,7 @@ impl Library {
                     },
                 );
                 if !self.stopping().contains_key(&id) {
-                    self.news().settled.push(id);
+                    self.report(id);
                 }
                 saved
             }
@@ -1291,7 +1299,7 @@ impl Library {
             let Some(end) = unsaved else { continue };
             let saved = self.save_end(id, end);
             if !self.stopping().contains_key(&id) {
-                self.news().settled.push(id);
+                self.report(id);
             }
             let locked = saved.as_ref().is_err_and(LibraryError::is_locked);
             first = first.and(saved);
@@ -1313,7 +1321,7 @@ impl Library {
         {
             return Err(e);
         }
-        self.news().settled.push(id);
+        self.report(id);
         Ok(true)
     }
 
@@ -1885,6 +1893,25 @@ mod tests {
             .refuse_state(DownloadState::Downloading, false);
         library.tick().await.unwrap();
         assert_eq!(library.get(id).unwrap().state, DownloadState::Downloading);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pause_saved_late_and_a_start_that_fails_are_reported_once() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = running(&lab, dir.path(), &library, 36).await;
+        library.store().unwrap().refuse_writes(true);
+        assert!(library.pause(id).await.is_err());
+        library.resume(id).await.unwrap();
+        library.store().unwrap().refuse_writes(false);
+        let file = library.get(id).unwrap().file.unwrap();
+        std::fs::write(state_path(&file), "not a state file").unwrap();
+
+        assert_eq!(library.tick().await.unwrap().settled, [id]);
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Failed);
     }
 
     #[tokio::test]
