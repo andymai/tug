@@ -72,6 +72,25 @@ describe("mock backend", () => {
     expect((await backend.list())[0]?.received).toBe(Math.floor((2 * MB) / 10));
   });
 
+  it("shares the speed limit among the running downloads", async () => {
+    const backend = createMockBackend({ seed: ["https://example.org/a.bin", "https://example.org/b.bin"] });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit: MB });
+    const { batches } = await collect(backend);
+    for (let i = 0; i < 10; i++) backend.tick();
+    expect((await backend.list()).map((d) => d.received)).toEqual([MB / 2, MB / 2]);
+    expect(batches.at(-1)?.updates.map((u) => u.speed)).toEqual([MB / 2, MB / 2]);
+    const segments = await Promise.all((await backend.list()).map(async (d) => (await backend.inspect(d.id))?.connections ?? []));
+    const total = segments.flat().reduce((sum, connection) => sum + connection.speed, 0);
+    expect(total).toBeLessThanOrEqual(MB);
+  });
+
+  it("keeps moving under a limit of a few bytes a second", async () => {
+    const backend = createMockBackend({ seed: ["https://example.org/a.bin"] });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit: 5 });
+    for (let i = 0; i < 10; i++) backend.tick();
+    expect((await backend.list())[0]?.received).toBe(5);
+  });
+
   it("starts and stops downloads at the edges of the scheduled hours", async () => {
     let clock = new Date(2026, 10, 9, 0, 30).getTime();
     const backend = createMockBackend({ now: () => clock });

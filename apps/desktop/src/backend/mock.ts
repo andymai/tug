@@ -320,7 +320,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
       const end = Math.min(size, start + share);
       return { start, cursor: Math.min(end, start + Math.round((received / count) * pace(at))), end };
     }).filter((segment) => segment.end > segment.start);
-    const rate = (limitNow() ?? RATE) / count;
+    const rate = rateEach() / count;
     const host = new URL(download.url).hostname;
     const connections =
       state === "downloading"
@@ -388,6 +388,17 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     return Math.min(slow.limit, settings.speedLimit ?? slow.limit);
   };
 
+  const moving = () => [...downloads.values()].filter((d) => d.state === "downloading" && d.size !== null);
+
+  // One limit holds for all the running downloads together.
+  const rateEach = () => {
+    const limit = limitNow();
+    return limit === null ? RATE : limit / Math.max(1, moving().length);
+  };
+
+  // The part of a byte that each download's last tick left over.
+  const owed = new Map<number, number>();
+
   // Only a schedule moves downloads on a tick, so without one the seeded states stay for the screenshots.
   const keepHours = () => {
     if (settings.schedule === null) return 0;
@@ -407,15 +418,16 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
 
   const tick = () => {
     revision += keepHours();
-    const perTick = Math.floor((limitNow() ?? RATE) / (1000 / TICK_MS));
+    const rate = rateEach();
+    const speed = Math.floor(rate);
     const updates: ProgressUpdate[] = [];
     const settled: number[] = [];
-    for (const download of downloads.values()) {
-      if (download.state !== "downloading" || download.size === null) continue;
-      const step = Math.min(perTick, download.size - download.received);
-      download.received += step;
+    for (const download of moving()) {
+      if (download.size === null) continue;
+      const due = (owed.get(download.id) ?? 0) + rate / (1000 / TICK_MS);
+      owed.set(download.id, due % 1);
+      download.received += Math.min(Math.floor(due), download.size - download.received);
       download.file ??= `${download.dir}/${download.name}`;
-      const speed = step * (1000 / TICK_MS);
       if (download.received >= download.size) {
         download.state = "done";
         download.finishedMs = now();
