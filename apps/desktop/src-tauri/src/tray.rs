@@ -390,7 +390,7 @@ pub fn spawn<R: Runtime>(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use tug_core::{DownloadId, Phase, Update};
+    use tug_core::{DownloadId, Phase, Store, Update};
 
     use super::*;
 
@@ -471,6 +471,47 @@ mod tests {
         assert!(!gate.due(start + Duration::from_millis(2_150), false));
         assert!(!gate.due(start + Duration::from_millis(3_000), false));
         assert!(gate.due(start + Duration::from_millis(3_050), false));
+    }
+
+    #[tokio::test]
+    async fn the_menu_offers_pause_all_and_resume_all_only_when_they_apply() {
+        fn rows<R: Runtime>(tray: &TugTray<R>) -> Vec<Option<(String, bool)>> {
+            tray.menu()
+                .into_iter()
+                .map(|item| match item {
+                    MenuItem::Standard(item) => Some((item.label, item.enabled)),
+                    _ => None,
+                })
+                .collect()
+        }
+        let row = |label: &str, enabled| Some((label.to_owned(), enabled));
+
+        let app = tauri::test::mock_app();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let mut tray = TugTray::new(app.handle().clone(), PathBuf::new(), Arc::new(library));
+        assert_eq!(
+            rows(&tray),
+            [
+                row("Open Tug", true),
+                None,
+                row("Pause all", false),
+                row("Resume all", false),
+                None,
+                row("Quit Tug", true),
+            ]
+        );
+
+        tray.summary = Summary {
+            downloading: 1,
+            paused: 2,
+            ..Summary::default()
+        };
+        assert_eq!(
+            rows(&tray)[2..4],
+            [row("Pause all", true), row("Resume all", true)]
+        );
     }
 
     #[test]
