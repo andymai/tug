@@ -17,7 +17,9 @@ export function LinkCapture() {
     let depth = 0;
 
     const onPaste = (event: ClipboardEvent) => {
-      if (editable(event.target)) return;
+      // The links field of a form that adds its links stays in focus, but takes no text.
+      const locked = event.target instanceof HTMLTextAreaElement && event.target.readOnly;
+      if (editable(event.target) && !locked) return;
       const links = findLinks(event.clipboardData?.getData("text/plain") ?? "");
       if (links.length === 0) return;
       event.preventDefault();

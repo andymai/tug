@@ -231,6 +231,44 @@ describe("adding links", () => {
     expect(again.queryByRole("textbox", { name: "Name" }), "a torrent keeps its own name").not.toBeInTheDocument();
   });
 
+  it("starts a new form for a link pasted while an add runs", async () => {
+    const { backend, user } = open();
+    vi.spyOn(backend, "add").mockReturnValue(new Promise(() => undefined));
+    await user.click(await screen.findByRole("button", { name: "Add" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add downloads" }));
+    await user.type(dialog.getByRole("textbox", { name: "Links" }), "https://example.org/slow.iso");
+    await user.click(dialog.getByRole("button", { name: "Options" }));
+    await user.type(dialog.getByLabelText("Cookies"), "session=1");
+    await user.click(dialog.getByRole("button", { name: "Add" }));
+
+    const busy = dialog.getByRole("textbox", { name: "Links" });
+    fireEvent.paste(busy, { clipboardData: { getData: () => "https://example.org/next.iso" } });
+    expect(dialog.getByRole("textbox", { name: "Links" })).toHaveValue("https://example.org/next.iso");
+    await user.click(dialog.getByRole("button", { name: "Options" }));
+    expect(dialog.getByLabelText("Cookies"), "the cookies were for the other site").toHaveValue("");
+    expect(dialog.getByRole("button", { name: "Add" })).toBeEnabled();
+  });
+
+  it("shows in the new form that an older add failed", async () => {
+    const { backend, store, user } = open();
+    let fail: (reason: Error) => void = () => undefined;
+    vi.spyOn(backend, "add").mockReturnValue(
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Add" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add downloads" }));
+    await user.type(dialog.getByRole("textbox", { name: "Links" }), "https://example.org/slow.iso");
+    await user.click(dialog.getByRole("button", { name: "Add" }));
+    fireEvent.paste(window, { clipboardData: { getData: () => "https://example.org/next.iso" } });
+
+    fail(new Error("the disk is full"));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(/slow\.iso.*the disk is full/);
+    expect(dialog.getByRole("textbox", { name: "Links" })).toHaveValue("https://example.org/next.iso");
+    expect(store.getState().notice, "the list says it too").toMatch(/the disk is full/);
+  });
+
   it("adds the .torrent files the person chooses beside the typed links", async () => {
     const { backend, user } = open();
     const add = vi.spyOn(backend, "add");

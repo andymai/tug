@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use url::Url;
 
 use crate::category::Category;
@@ -83,6 +84,13 @@ const MIGRATIONS: &[&str] = &[
     r"
     ALTER TABLE torrents ADD COLUMN files TEXT;
 ",
+    r"
+    CREATE TABLE last_id (id INTEGER NOT NULL);
+    INSERT INTO last_id SELECT IFNULL(MAX(id), 0) FROM downloads;
+    CREATE TRIGGER last_id_advance AFTER INSERT ON downloads WHEN new.id > (SELECT id FROM last_id) BEGIN
+        UPDATE last_id SET id = new.id;
+    END;
+",
 ];
 
 // The search table's names come from Rust, so it fills the table when it adds it.
@@ -115,6 +123,17 @@ pub enum StoreError {
     FromNewerTug { found: i64, known: i64 },
     #[error("couldn't keep the database private: {0}")]
     Private(#[from] io::Error),
+}
+
+impl StoreError {
+    pub(crate) fn is_locked(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy))
+    }
+
+    // The database itself failed, so it is no fault of the row that was read or written.
+    pub(crate) fn is_refused(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.sqlite_error_code().is_some())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -322,7 +341,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         private(path)?;
         let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        use_wal(&conn, 1000)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
     }
@@ -350,6 +369,20 @@ impl Store {
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
+    // Saves all that `writes` does or nothing. One inside another is part of it.
+    pub fn atomically<T>(
+        &self,
+        writes: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if !self.conn.is_autocommit() {
+            return writes();
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let written = writes()?;
+        tx.commit()?;
+        Ok(written)
+    }
+
     pub fn insert(&self, new: &NewDownload) -> Result<DownloadId, StoreError> {
         self.insert_from(new, &Origin::default())
     }
@@ -368,35 +401,31 @@ impl Store {
         origin: &Origin,
         state: DownloadState,
     ) -> Result<DownloadId, StoreError> {
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO downloads (url, dir, state, added_ms, position)
-             VALUES (?1, ?2, ?3, ?4, (SELECT IFNULL(MAX(position), 0) + 1 FROM downloads))",
-            params![
-                new.url.as_str(),
-                new.dir.as_os_str().as_bytes(),
-                state.as_str(),
-                to_ms(new.added),
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO search (rowid, name, url) VALUES (?1, ?2, ?3)",
-            params![id, name_of(&new.url, None), new.url.as_str()],
-        )?;
-        if !origin.is_empty() {
-            tx.execute(
-                "INSERT INTO origins (download_id, referrer, cookies, user_agent) VALUES (?1, ?2, ?3, ?4)",
+        self.atomically(|| {
+            // SQLite would give the id of the newest download, once removed, to the
+            // next one, and what still names the old one would act on the new one.
+            // A trigger keeps last_id, because a script can add a row on its own.
+            self.conn.execute(
+                "INSERT INTO downloads (id, url, dir, state, added_ms, position)
+                 VALUES ((SELECT id + 1 FROM last_id), ?1, ?2, ?3, ?4,
+                         (SELECT IFNULL(MAX(position), 0) + 1 FROM downloads))",
                 params![
-                    id,
-                    origin.referrer().map(Url::as_str),
-                    origin.cookies(),
-                    origin.user_agent(),
+                    new.url.as_str(),
+                    new.dir.as_os_str().as_bytes(),
+                    state.as_str(),
+                    to_ms(new.added),
                 ],
             )?;
-        }
-        tx.commit()?;
-        Ok(DownloadId(id))
+            let id = self.conn.last_insert_rowid();
+            self.conn.execute(
+                "INSERT INTO search (rowid, name, url) VALUES (?1, ?2, ?3)",
+                params![id, name_of(&new.url, None), new.url.as_str()],
+            )?;
+            if !origin.is_empty() {
+                self.set_origin(DownloadId(id), origin)?;
+            }
+            Ok(DownloadId(id))
+        })
     }
 
     // No row for an empty origin: the table keeps only what a browser handed over.
@@ -474,7 +503,11 @@ impl Store {
     }
 
     pub fn place(&self, id: DownloadId, place: Place) -> Result<bool, StoreError> {
-        let tx = self.conn.unchecked_transaction()?;
+        self.atomically(|| self.move_to(id, place))
+    }
+
+    fn move_to(&self, id: DownloadId, place: Place) -> Result<bool, StoreError> {
+        let tx = &self.conn;
         let position: Option<i64> = tx
             .query_row(
                 "SELECT position FROM downloads WHERE id = ?1 AND state = 'queued'",
@@ -546,22 +579,21 @@ impl Store {
                 )?;
             }
         }
-        tx.commit()?;
         Ok(true)
     }
 
     pub fn set_name(&self, id: DownloadId, name: &str) -> Result<(), StoreError> {
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE downloads SET name = ?2 WHERE id = ?1",
-            params![id.0, name],
-        )?;
-        tx.execute(
-            "UPDATE search SET name = ?2 WHERE rowid = ?1",
-            params![id.0, name],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.atomically(|| {
+            self.conn.execute(
+                "UPDATE downloads SET name = ?2 WHERE id = ?1",
+                params![id.0, name],
+            )?;
+            self.conn.execute(
+                "UPDATE search SET name = ?2 WHERE rowid = ?1",
+                params![id.0, name],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn set_options(
@@ -587,16 +619,17 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let done = state == DownloadState::Done;
         let finished = done.then(|| to_ms(at));
-        let tx = self.conn.unchecked_transaction()?;
-        let changed = tx.execute(
-            "UPDATE downloads SET state = ?2, error = ?3, finished_ms = ?4 WHERE id = ?1",
-            params![id.0, state.as_str(), error, finished],
-        )?;
-        if done {
-            tx.execute("DELETE FROM origins WHERE download_id = ?1", [id.0])?;
-        }
-        tx.commit()?;
-        Ok(changed > 0)
+        self.atomically(|| {
+            let changed = self.conn.execute(
+                "UPDATE downloads SET state = ?2, error = ?3, finished_ms = ?4 WHERE id = ?1",
+                params![id.0, state.as_str(), error, finished],
+            )?;
+            if done {
+                self.conn
+                    .execute("DELETE FROM origins WHERE download_id = ?1", [id.0])?;
+            }
+            Ok(changed > 0)
+        })
     }
 
     pub fn set_progress(
@@ -614,19 +647,19 @@ impl Store {
     }
 
     pub fn set_file(&self, id: DownloadId, file: &Path) -> Result<bool, StoreError> {
-        let tx = self.conn.unchecked_transaction()?;
-        let changed = tx.execute(
-            "UPDATE downloads SET file = ?2 WHERE id = ?1",
-            params![id.0, file.as_os_str().as_bytes()],
-        )?;
-        if let Some(name) = file.file_name() {
-            tx.execute(
-                "UPDATE search SET name = ?2 WHERE rowid = ?1",
-                params![id.0, name.to_string_lossy()],
+        self.atomically(|| {
+            let changed = self.conn.execute(
+                "UPDATE downloads SET file = ?2 WHERE id = ?1",
+                params![id.0, file.as_os_str().as_bytes()],
             )?;
-        }
-        tx.commit()?;
-        Ok(changed > 0)
+            if let Some(name) = file.file_name() {
+                self.conn.execute(
+                    "UPDATE search SET name = ?2 WHERE rowid = ?1",
+                    params![id.0, name.to_string_lossy()],
+                )?;
+            }
+            Ok(changed > 0)
+        })
     }
 
     // Each word matches the start of a word in the name or the link, in any order.
@@ -762,22 +795,97 @@ impl Store {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn refuse_file(&self, id: DownloadId) {
+        let trigger = format!(
+            "CREATE TRIGGER refuse_file BEFORE UPDATE OF file ON downloads WHEN NEW.id = {}
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            id.0
+        );
+        if let Err(e) = self.conn.execute_batch(&trigger) {
+            panic!("could not refuse the file: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_state(&self, state: DownloadState, refuse: bool) {
+        let name = state.as_str();
+        let change = if refuse {
+            format!(
+                "CREATE TRIGGER refuse_{name} BEFORE UPDATE OF state ON downloads
+                 WHEN NEW.state = '{name}' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            )
+        } else {
+            format!("DROP TRIGGER refuse_{name}")
+        };
+        if let Err(e) = self.conn.execute_batch(&change) {
+            panic!("could not change what the states refuse: {e}");
+        }
+    }
+
+    // The write itself goes through, and the COMMIT after it fails.
+    #[cfg(test)]
+    pub(crate) fn refuse_commit(&self, state: DownloadState) {
+        let change = format!(
+            "CREATE TABLE refused (id INTEGER REFERENCES downloads (id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER refuse_commit AFTER UPDATE OF state ON downloads
+             WHEN NEW.state = '{}' BEGIN INSERT INTO refused VALUES (0); END",
+            state.as_str()
+        );
+        if let Err(e) = self.conn.execute_batch(&change) {
+            panic!("could not refuse the commit: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn break_origin(&self, id: DownloadId) {
+        let write = "INSERT INTO origins (download_id, referrer) VALUES (?1, X'FF')";
+        if let Err(e) = self.conn.execute(write, [id.0]) {
+            panic!("could not break the origin: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_setting(&self, key: &str) {
+        let trigger = format!(
+            "CREATE TRIGGER refuse_setting BEFORE INSERT ON settings WHEN NEW.key = '{key}'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        );
+        if let Err(e) = self.conn.execute_batch(&trigger) {
+            panic!("could not refuse the setting: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn when_locked(&mut self, tries: fn(i32) -> bool) {
+        if let Err(e) = self.conn.busy_handler(Some(tries)) {
+            panic!("could not set the busy handler: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_writes(&self, refuse: bool) {
+        if let Err(e) = self.conn.pragma_update(None, "query_only", refuse) {
+            panic!("could not change query_only: {e}");
+        }
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
-        Ok(self
-            .conn
-            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?)
+        let bytes = self.setting_bytes(key)?;
+        Ok(bytes.and_then(|bytes| String::from_utf8(bytes).ok()))
     }
 
     pub fn setting_bytes(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-                row.get(0)
+                Ok(match row.get_ref(0)? {
+                    ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+                    _ => None,
+                })
             })
-            .optional()?)
+            .optional()?
+            .flatten())
     }
 
     pub fn set_setting_bytes(&self, key: &str, value: &[u8]) -> Result<(), StoreError> {
@@ -806,6 +914,22 @@ impl Store {
     }
 }
 
+// SQLite's own wait does not cover this change, so a Tug that opens a new
+// database at the same moment as another one tries again, for up to 5 seconds.
+fn use_wal(conn: &Connection, retries: u32) -> rusqlite::Result<()> {
+    conn.busy_timeout(Duration::ZERO)?;
+    let change = || conn.pragma_update(None, "journal_mode", "WAL");
+    for _ in 0..retries {
+        match change() {
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+    change()
+}
+
 // The origins table holds browser cookies: the database and its WAL files are
 // the user's alone, also when an older Tug made them with the default mode.
 fn private(path: &Path) -> io::Result<()> {
@@ -829,7 +953,8 @@ const SELECT: &str = "SELECT id, url, dir, file, state, size, received, error, a
 
 fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     let known = i64::try_from(MIGRATIONS.len()).map_err(|_| StoreError::TooLarge(u64::MAX))?;
-    let tx = conn.transaction()?;
+    // Two Tugs can open the same new database: the second waits, then finds it ready.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found > known {
         return Err(StoreError::FromNewerTug { found, known });
@@ -947,10 +1072,154 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_database_does_not_hold_up_each_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute_batch("CREATE TABLE a (b); BEGIN EXCLUSIVE")
+            .unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let started = std::time::Instant::now();
+        assert!(use_wal(&conn, 3).is_err());
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
     fn migrates_a_fresh_database_to_the_latest_schema() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         assert!(store.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_tugs_that_open_a_new_database_at_once_both_get_it() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tug.db");
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let open = || {
+                    start.wait();
+                    Store::open(&path).map(drop)
+                };
+                let other = scope.spawn(open);
+                open().unwrap();
+                other.join().unwrap().unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_no_database_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        std::fs::write(&path, "x".repeat(4096)).unwrap();
+        let start = std::time::Instant::now();
+        assert!(matches!(Store::open(&path), Err(StoreError::Sqlite(_))));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_add_goes_past_a_row_that_a_script_made() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store
+            .insert(&new("https://example.org/a.bin", "/d"))
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO downloads (url, dir, state, added_ms)
+                 VALUES ('https://example.org/b.bin', x'2f64', 'queued', 0)",
+                [],
+            )
+            .unwrap();
+        let next = store
+            .insert(&new("https://example.org/c.bin", "/d"))
+            .unwrap();
+        assert_eq!(next.0, first.0 + 2);
+    }
+
+    #[test]
+    fn a_row_that_a_script_made_keeps_its_id_after_its_removal() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO downloads (id, url, dir, state, added_ms)
+                 VALUES (41, 'https://example.org/a.bin', x'2f64', 'queued', 0);
+                 INSERT INTO downloads (id, url, dir, state, added_ms)
+                 VALUES (7, 'https://example.org/b.bin', x'2f64', 'queued', 0);",
+            )
+            .unwrap();
+        store.remove(DownloadId(41)).unwrap();
+        let next = store
+            .insert(&new("https://example.org/c.bin", "/d"))
+            .unwrap();
+        assert_eq!(next, DownloadId(42));
+    }
+
+    #[test]
+    fn a_removed_downloads_id_is_never_used_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let store = Store::open(&path).unwrap();
+        let first = store.insert(&new("https://example.org/a", "/d")).unwrap();
+        let second = store.insert(&new("https://example.org/b", "/d")).unwrap();
+        assert!(second > first);
+        store.remove(second).unwrap();
+        let third = store.insert(&new("https://example.org/c", "/d")).unwrap();
+        assert!(third > second);
+        store.remove(third).unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let fourth = store.insert(&new("https://example.org/d", "/d")).unwrap();
+        assert!(fourth > third, "also after a restart");
+    }
+
+    #[test]
+    fn a_version_9_database_goes_on_after_its_highest_id() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 9;
+             INSERT INTO downloads (id, url, dir, state, added_ms) VALUES (41, 'https://example.org/a', '/d', 'done', 0);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let store = Store { conn };
+        let next = store.insert(&new("https://example.org/b", "/d")).unwrap();
+        assert_eq!(next, DownloadId(42));
+    }
+
+    #[test]
+    fn a_group_of_writes_is_saved_whole_or_not_at_all() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.insert(&new("https://example.org/a", "/d")).unwrap();
+        let failed = store.atomically(|| {
+            store.set_name(id, "b.bin")?;
+            store.set_state(id, DownloadState::Paused, None, UNIX_EPOCH)?;
+            Err::<(), _>(StoreError::TooLarge(1))
+        });
+        assert!(matches!(failed, Err(StoreError::TooLarge(1))));
+        let download = store.get(id).unwrap().unwrap();
+        assert_eq!(
+            (download.own_name, download.state),
+            (None, DownloadState::Queued)
+        );
+
+        store
+            .atomically(|| {
+                store.set_name(id, "b.bin")?;
+                store.set_state(id, DownloadState::Paused, None, UNIX_EPOCH)
+            })
+            .unwrap();
+        let download = store.get(id).unwrap().unwrap();
+        assert_eq!(download.own_name.as_deref(), Some("b.bin"));
+        assert_eq!(download.state, DownloadState::Paused);
     }
 
     #[test]
@@ -962,7 +1231,7 @@ mod tests {
             .insert(&new("https://example.org/a.iso", "/home/u/Downloads"))
             .unwrap();
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         assert_eq!(
             store.get(id).unwrap().unwrap().url.as_str(),
             "https://example.org/a.iso"
@@ -1022,7 +1291,7 @@ mod tests {
             tx.commit().unwrap();
         }
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         let id = store
             .insert(&new("https://example.org/a.iso", "/d"))
             .unwrap();
@@ -1225,7 +1494,7 @@ mod tests {
             tx.commit().unwrap();
         }
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         assert_eq!(store.search("backup").unwrap().len(), 1);
     }
 
@@ -1396,6 +1665,11 @@ mod tests {
         let id = store.insert(&new("https://example.org/a", "/d")).unwrap();
         let missing = DownloadId(id.get() + 1);
         assert!(!store.set_progress(missing, 1, None).unwrap());
+        let paused = |id| store.set_state(id, DownloadState::Paused, None, UNIX_EPOCH);
+        assert!(paused(id).unwrap());
+        assert!(!paused(missing).unwrap());
+        assert!(store.set_file(id, Path::new("/d/a")).unwrap());
+        assert!(!store.set_file(missing, Path::new("/d/b")).unwrap());
         assert!(store.remove(id).unwrap());
         assert!(!store.remove(id).unwrap());
         assert_eq!(store.get(id).unwrap(), None);

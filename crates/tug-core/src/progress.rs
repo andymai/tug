@@ -122,11 +122,8 @@ async fn run(
                         }
                     })
                     .collect();
-                let persisted = if seq.is_multiple_of(persist_every) {
-                    library
-                        .record_progress(&tick.live)
-                        .err()
-                        .map(|e| e.to_string())
+                let persisted = if !tick.locked && seq.is_multiple_of(persist_every) {
+                    library.record_progress().await.err().map(|e| e.to_string())
                 } else {
                     None
                 };
