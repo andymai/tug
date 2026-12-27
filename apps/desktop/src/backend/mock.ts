@@ -65,6 +65,13 @@ function attempt<T>(action: () => T): Promise<T> {
   }
 }
 
+// Rust reads these as unsigned whole numbers, so Tauri refuses any other before a command runs.
+function checkWhole(...values: (number | null)[]) {
+  for (const value of values) {
+    if (value !== null && (!Number.isInteger(value) || value < 0)) throw new BackendError("internal", `expected a whole number, zero or more, not ${String(value)}`);
+  }
+}
+
 function words(text: string): string[] {
   return text
     .normalize("NFD")
@@ -506,6 +513,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     },
     add: (url, dir, options) =>
       attempt(() => {
+        checkWhole(options?.connections ?? null, options?.speedLimit ?? null);
         const torrent = isTorrent(trimmed(url));
         // A torrent takes only paused, as in Rust.
         if (!torrent) checkOwn(options?.connections ?? null, options?.speedLimit ?? null);
@@ -531,6 +539,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
       }),
     setOptions: (id, connections, speedLimit) =>
       attempt(() => {
+        checkWhole(connections, speedLimit);
         checkOwn(connections, speedLimit);
         const download = find(id);
         download.connections = connections;
@@ -574,6 +583,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     torrentView: (id) => attempt(() => torrentOf(find(id))),
     chooseFiles: (id, files) =>
       attempt(() => {
+        checkWhole(...files);
         const download = find(id);
         if (!download.url.startsWith("magnet:")) throw new BackendError("invalid", "this is not a magnet link or a .torrent file");
         if (download.state === "done") throw new BackendError("invalid", "a finished torrent's files are there already");
@@ -656,6 +666,8 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     settings: () => Promise.resolve({ ...settings }),
     updateSettings: (patch) =>
       attempt(() => {
+        const hours = [patch.schedule, patch.slowHours?.hours ?? null].flatMap((entry) => (entry === null ? [] : [entry.days, entry.start, entry.stop]));
+        checkWhole(patch.connections, patch.maxActive, patch.speedLimit, patch.slowHours?.limit ?? null, ...hours, ...Object.values(patch.widths));
         // As SettingsDto::apply, then Settings::validate, in its order.
         const next: Settings = { ...patch, excludedSites: patch.excludedSites.map((entry) => siteOf(entry) ?? entry) };
         const invalid = (message: string) => new BackendError("invalid", message);

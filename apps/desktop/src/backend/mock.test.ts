@@ -255,6 +255,34 @@ describe("mock backend", () => {
     const renamed = await backend.rename(fonts?.id ?? -1, "fonts.iso");
     expect(renamed.category).toBe("disk");
   });
+  it.each([
+    { connections: 1.5 },
+    { maxActive: 2.5 },
+    { speedLimit: -1 },
+    { speedLimit: 0.5 },
+    { widths: { size: 120.5 } },
+    { schedule: { days: 127, start: -60, stop: 120 } },
+    { schedule: { days: 127, start: 60, stop: 120.5 } },
+    { slowHours: { limit: -1, hours: { days: 127, start: 60, stop: 120 } } },
+  ])("refuses the settings %j, which Rust can't read as whole numbers", async (patch) => {
+    const backend = createMockBackend();
+    const before = await backend.settings();
+    await expect(backend.updateSettings({ ...before, ...patch })).rejects.toMatchObject({ kind: "internal" });
+    expect(await backend.settings()).toEqual(before);
+  });
+
+  it.each([
+    { connections: 1.5, speedLimit: null },
+    { connections: null, speedLimit: -1 },
+    { connections: null, speedLimit: 0.5 },
+  ])("refuses a download's own options %j, which Rust can't read as whole numbers", async (own) => {
+    const backend = createMockBackend({ seed: [{ url: "https://example.org/a.iso", state: "paused" }] });
+    const options = { paused: true, first: false, name: null, referrer: null, cookies: null, userAgent: null, ...own };
+    await expect(backend.setOptions(1, own.connections, own.speedLimit)).rejects.toMatchObject({ kind: "internal" });
+    await expect(backend.add("https://example.org/b.iso", undefined, options)).rejects.toMatchObject({ kind: "internal" });
+    expect(await backend.list()).toMatchObject([{ connections: null, speedLimit: null }]);
+  });
+
   it("checks headers as Tug does, before it adds a row", async () => {
     const backend = createMockBackend();
     const options = { paused: false, first: false, connections: null, speedLimit: null, name: null, cookies: null, userAgent: null };
