@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::types::ValueRef;
+use rusqlite::types::{FromSql, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use url::Url;
 
@@ -993,46 +993,48 @@ fn index(conn: &Connection) -> Result<(), StoreError> {
 }
 
 fn read_row(row: &Row<'_>) -> rusqlite::Result<Result<Download, StoreError>> {
-    let id: i64 = row.get(0)?;
-    let url: String = row.get(1)?;
-    let dir: Vec<u8> = row.get(2)?;
-    let file: Option<Vec<u8>> = row.get(3)?;
-    let state: String = row.get(4)?;
-    let size: Option<i64> = row.get(5)?;
-    let received: i64 = row.get(6)?;
-    let error: Option<String> = row.get(7)?;
-    let added: i64 = row.get(8)?;
-    let finished: Option<i64> = row.get(9)?;
-    let position: i64 = row.get(10)?;
-    let connections: Option<i64> = row.get(11)?;
-    let speed_limit: Option<i64> = row.get(12)?;
-    let own_name: Option<String> = row.get(13)?;
+    Ok(download_in(row, row.get(0)?))
+}
+
+fn download_in(row: &Row<'_>, id: i64) -> Result<Download, StoreError> {
+    let url: String = read(row, id, "url")?;
+    let state: String = read(row, id, "state")?;
+    let size: Option<i64> = read(row, id, "size")?;
+    let received: i64 = read(row, id, "received")?;
+    let connections: Option<i64> = read(row, id, "connections")?;
+    let speed_limit: Option<i64> = read(row, id, "speed_limit")?;
 
     let corrupt = |column, detail: String| StoreError::Corrupt { id, column, detail };
-    Ok((|| {
-        Ok(Download {
-            id: DownloadId(id),
-            url: Url::parse(&url).map_err(|e| corrupt("url", e.to_string()))?,
-            dir: bytes_to_path(dir),
-            file: file.map(bytes_to_path),
-            state: state.parse().map_err(|e| corrupt("state", e))?,
-            size: size
-                .map(|s| u64::try_from(s).map_err(|e| corrupt("size", e.to_string())))
-                .transpose()?,
-            received: u64::try_from(received).map_err(|e| corrupt("received", e.to_string()))?,
-            error,
-            added: from_ms(added),
-            finished: finished.map(from_ms),
-            position,
-            connections: connections
-                .map(|c| u32::try_from(c).map_err(|e| corrupt("connections", e.to_string())))
-                .transpose()?,
-            speed_limit: speed_limit
-                .map(|l| u64::try_from(l).map_err(|e| corrupt("speed_limit", e.to_string())))
-                .transpose()?,
-            own_name,
-        })
-    })())
+    Ok(Download {
+        id: DownloadId(id),
+        url: Url::parse(&url).map_err(|e| corrupt("url", e.to_string()))?,
+        dir: bytes_to_path(read(row, id, "dir")?),
+        file: read::<Option<Vec<u8>>>(row, id, "file")?.map(bytes_to_path),
+        state: state.parse().map_err(|e| corrupt("state", e))?,
+        size: size
+            .map(|s| u64::try_from(s).map_err(|e| corrupt("size", e.to_string())))
+            .transpose()?,
+        received: u64::try_from(received).map_err(|e| corrupt("received", e.to_string()))?,
+        error: read(row, id, "error")?,
+        added: from_ms(read(row, id, "added_ms")?),
+        finished: read::<Option<i64>>(row, id, "finished_ms")?.map(from_ms),
+        position: read(row, id, "position")?,
+        connections: connections
+            .map(|c| u32::try_from(c).map_err(|e| corrupt("connections", e.to_string())))
+            .transpose()?,
+        speed_limit: speed_limit
+            .map(|l| u64::try_from(l).map_err(|e| corrupt("speed_limit", e.to_string())))
+            .transpose()?,
+        own_name: read(row, id, "name")?,
+    })
+}
+
+fn read<T: FromSql>(row: &Row<'_>, id: i64, column: &'static str) -> Result<T, StoreError> {
+    row.get(column).map_err(|e| StoreError::Corrupt {
+        id,
+        column,
+        detail: e.to_string(),
+    })
 }
 
 fn bytes_to_path(bytes: Vec<u8>) -> PathBuf {
@@ -1741,6 +1743,40 @@ mod tests {
         match store.get(id) {
             Err(StoreError::Corrupt { column: "url", .. }) => {}
             other => panic!("expected a corrupt url, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_column_of_the_wrong_type_names_its_download() {
+        let numbers = [
+            "size",
+            "received",
+            "added_ms",
+            "finished_ms",
+            "position",
+            "connections",
+            "speed_limit",
+        ];
+        let texts = ["url", "state", "error", "name"];
+        let bytes = ["dir", "file"];
+        let wrong = [(&numbers[..], "x'ff'"), (&texts, "x'ff'"), (&bytes, "'a'")];
+        for (columns, value) in wrong {
+            for column in columns {
+                let store = Store::open_in_memory().unwrap();
+                store.insert(&new("https://example.org/a", "/d")).unwrap();
+                let id = store.insert(&new("https://example.org/b", "/d")).unwrap();
+                store
+                    .conn
+                    .execute_batch(&format!(
+                        "PRAGMA ignore_check_constraints = ON;
+                         UPDATE downloads SET {column} = {value} WHERE id = {}",
+                        id.get()
+                    ))
+                    .unwrap();
+                let error = store.list().unwrap_err().to_string();
+                let named = format!("download {} has an unreadable {column}: ", id.get());
+                assert!(error.starts_with(&named), "{error}");
+            }
         }
     }
 
