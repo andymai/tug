@@ -21,7 +21,7 @@ dirs = "7"
 futures-util = {version = "0.3", default-features = false}
 http = "1"
 jiff = "1.0"
-ksni = "0.3"
+ksni = "0.4"
 librqbit = {version = "9.1.0", default-features = false, features = ["rust-tls"]}
 mdm-engine = {git = "https://github.com/anefzaoui/misterdownloadmanager", rev = "8d2c73fcc33534c002631466b7e10db52796738b"}
 mdm-labserver = {git = "https://github.com/anefzaoui/misterdownloadmanager", rev = "8d2c73fcc33534c002631466b7e10db52796738b"}

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ksni::menu::StandardItem;
-use ksni::{Category, Handle, MenuItem, OfflineReason, Status, ToolTip, Tray, TrayMethods};
+use ksni::{Category, Handle, MenuItem, Status, ToolTip, Tray, TrayMethods};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tokio::sync::watch;
 use tug_core::{Batch, DownloadState, Library};
@@ -216,20 +216,20 @@ impl<R: Runtime> Tray for TugTray<R> {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         if let Some(window) = self.window() {
             toggle(&window);
         }
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.app
             .state::<TrayState<R>>()
             .online
             .store(true, Ordering::SeqCst);
     }
 
-    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         self.app
             .state::<TrayState<R>>()
             .online
@@ -244,7 +244,7 @@ impl<R: Runtime> Tray for TugTray<R> {
         vec![
             StandardItem {
                 label: "Open Tug".into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _| {
                     if let Some(window) = tray.window() {
                         show(&window);
                     }
@@ -256,21 +256,21 @@ impl<R: Runtime> Tray for TugTray<R> {
             StandardItem {
                 label: "Pause all".into(),
                 enabled: self.summary.downloading > 0,
-                activate: Box::new(|tray: &mut Self| tray.all(true)),
+                activate: Box::new(|tray: &mut Self, _| tray.all(true)),
                 ..StandardItem::default()
             }
             .into(),
             StandardItem {
                 label: "Resume all".into(),
                 enabled: self.summary.paused > 0,
-                activate: Box::new(|tray: &mut Self| tray.all(false)),
+                activate: Box::new(|tray: &mut Self, _| tray.all(false)),
                 ..StandardItem::default()
             }
             .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit Tug".into(),
-                activate: Box::new(|tray: &mut Self| tray.app.exit(0)),
+                activate: Box::new(|tray: &mut Self, _| tray.app.exit(0)),
                 ..StandardItem::default()
             }
             .into(),
