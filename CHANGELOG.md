@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.4](https://github.com/andymai/tug/compare/v0.47.3...v0.47.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **desktop:** register a browser when a crash left a staged file behind ([#232](https://github.com/andymai/tug/issues/232)) ([9a6100a](https://github.com/andymai/tug/commit/9a6100a3141fe4fcb1872c0eb38415908565f3f0))
+
 ## [0.47.3](https://github.com/andymai/tug/compare/v0.47.2...v0.47.3) (2026-12-27)
 
 
