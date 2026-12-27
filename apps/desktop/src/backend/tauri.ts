@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { type EventCallback, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import {
@@ -11,7 +11,6 @@ import {
   type DownloadEvent,
   type Headers,
   type Inspection,
-  type ProgressBatch,
   type Settings,
   type TorrentView,
 } from "./backend";
@@ -22,12 +21,22 @@ export const NOTICE_EVENT = "notice";
 export const CAPTURES_EVENT = "captures";
 export const FOCUS_EVENT = "focus-download";
 
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function guard<T>(action: () => Promise<T>): Promise<T> {
   try {
-    return await invoke<T>(command, args);
+    return await action();
   } catch (error) {
     throw BackendError.from(error);
   }
+}
+
+function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return guard(() => invoke<T>(command, args));
+}
+
+function payloadTo<T>(listener: (payload: T) => void): EventCallback<T> {
+  return (event) => {
+    listener(event.payload);
+  };
 }
 
 export const tauriBackend: Backend = {
@@ -58,39 +67,25 @@ export const tauriBackend: Backend = {
   updateSettings: (settings) => call("update_settings", { settings }),
   chooseDownloadFolder: () => call<Settings | null>("choose_download_folder"),
   systemColorScheme: () => call<ColorScheme | null>("system_color_scheme"),
-  onColorScheme: (listener) =>
-    listen<ColorScheme | null>(COLOR_SCHEME_EVENT, (event) => {
-      listener(event.payload);
-    }),
-  onNotice: (listener) =>
-    listen<string>(NOTICE_EVENT, (event) => {
-      listener(event.payload);
-    }),
-  onProgress: (listener) =>
-    listen<ProgressBatch>(PROGRESS_EVENT, (event) => {
-      listener(event.payload);
-    }),
+  onColorScheme: (listener) => guard(() => listen(COLOR_SCHEME_EVENT, payloadTo(listener))),
+  onNotice: (listener) => guard(() => listen(NOTICE_EVENT, payloadTo(listener))),
+  onProgress: (listener) => guard(() => listen(PROGRESS_EVENT, payloadTo(listener))),
   pendingCaptures: () => call<Download[]>("pending_captures"),
   answerCapture: (id, answer: CaptureAnswer) => call("answer_capture", { id, answer }),
-  onCaptures: (listener) =>
-    listen<Download[]>(CAPTURES_EVENT, (event) => {
-      listener(event.payload);
-    }),
-  onFocusDownload: (listener) =>
-    listen<number>(FOCUS_EVENT, (event) => {
-      listener(event.payload);
-    }),
+  onCaptures: (listener) => guard(() => listen(CAPTURES_EVENT, payloadTo(listener))),
+  onFocusDownload: (listener) => guard(() => listen(FOCUS_EVENT, payloadTo(listener))),
   windowControls: {
-    minimize: () => getCurrentWindow().minimize(),
-    toggleMaximize: () => getCurrentWindow().toggleMaximize(),
-    close: () => getCurrentWindow().close(),
-    startResize: (edge) => getCurrentWindow().startResizeDragging(edge),
-    isMaximized: () => getCurrentWindow().isMaximized(),
-    onMaximized: (listener) => {
-      const window = getCurrentWindow();
-      return window.onResized(() => {
-        void window.isMaximized().then(listener, () => undefined);
-      });
-    },
+    minimize: () => guard(() => getCurrentWindow().minimize()),
+    toggleMaximize: () => guard(() => getCurrentWindow().toggleMaximize()),
+    close: () => guard(() => getCurrentWindow().close()),
+    startResize: (edge) => guard(() => getCurrentWindow().startResizeDragging(edge)),
+    isMaximized: () => guard(() => getCurrentWindow().isMaximized()),
+    onMaximized: (listener) =>
+      guard(() => {
+        const window = getCurrentWindow();
+        return window.onResized(() => {
+          void window.isMaximized().then(listener, () => undefined);
+        });
+      }),
   },
 };
