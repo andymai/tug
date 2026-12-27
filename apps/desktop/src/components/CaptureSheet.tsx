@@ -108,7 +108,7 @@ export function CaptureSheet() {
         event.preventDefault();
         if (first) void answer(first.id, "later");
       }}
-      className="m-auto w-[min(480px,calc(100vw-48px))] rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog"
+      className="m-auto w-dialog-md rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog"
     >
       {first && <Ask key={first.id} capture={first} count={captures.length} titleId={titleId} />}
     </dialog>

@@ -14,8 +14,8 @@ import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
 import { DownloadsContext, useDownloads } from "./state/context";
 import { useTheme } from "./state/theme";
-import type { DownloadsStore } from "./state/downloads";
-import { keepsWebKitMenu } from "./lib/dom";
+import { type DownloadsStore, modalOpen } from "./state/downloads";
+import { focusRow, keepsWebKitMenu } from "./lib/dom";
 
 export function App({ store }: { store: DownloadsStore }) {
   useEffect(() => {
@@ -58,6 +58,7 @@ export function App({ store }: { store: DownloadsStore }) {
       <LinkCapture />
       <CaptureSheet />
       <ContextMenu />
+      <RowFocus />
       <KeyboardShortcuts />
       <Theme />
     </DownloadsContext>
@@ -73,6 +74,19 @@ function Frame({ children }: { children: ReactNode }) {
 function Page() {
   const page = useDownloads((s) => s.page);
   return page === "settings" ? <SettingsPage /> : <DownloadList />;
+}
+
+// After the dialogs in App, so its effect runs after theirs close them: a dialog that
+// closes gives the focus back to what had it, which would take it from the row.
+function RowFocus() {
+  const id = useDownloads((s) => (modalOpen(s) ? null : s.focusRequest));
+  const requestFocus = useDownloads((s) => s.requestFocus);
+  useEffect(() => {
+    if (id === null) return;
+    focusRow(id);
+    requestFocus(null);
+  }, [id, requestFocus]);
+  return null;
 }
 
 function Theme() {
