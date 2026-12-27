@@ -87,6 +87,9 @@ const MIGRATIONS: &[&str] = &[
     r"
     CREATE TABLE last_id (id INTEGER NOT NULL);
     INSERT INTO last_id SELECT IFNULL(MAX(id), 0) FROM downloads;
+    CREATE TRIGGER last_id_advance AFTER INSERT ON downloads WHEN new.id > (SELECT id FROM last_id) BEGIN
+        UPDATE last_id SET id = new.id;
+    END;
 ",
 ];
 
@@ -401,24 +404,19 @@ impl Store {
         self.atomically(|| {
             // SQLite would give the id of the newest download, once removed, to the
             // next one, and what still names the old one would act on the new one.
-            // A script can add a row on its own, so the list counts too.
-            let id: i64 = self.conn.query_row(
-                "UPDATE last_id SET id = 1 + MAX(id, (SELECT IFNULL(MAX(id), 0) FROM downloads))
-                 RETURNING id",
-                [],
-                |row| row.get(0),
-            )?;
+            // A trigger keeps last_id, because a script can add a row on its own.
             self.conn.execute(
                 "INSERT INTO downloads (id, url, dir, state, added_ms, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, (SELECT IFNULL(MAX(position), 0) + 1 FROM downloads))",
+                 VALUES ((SELECT id + 1 FROM last_id), ?1, ?2, ?3, ?4,
+                         (SELECT IFNULL(MAX(position), 0) + 1 FROM downloads))",
                 params![
-                    id,
                     new.url.as_str(),
                     new.dir.as_os_str().as_bytes(),
                     state.as_str(),
                     to_ms(new.added),
                 ],
             )?;
+            let id = self.conn.last_insert_rowid();
             self.conn.execute(
                 "INSERT INTO search (rowid, name, url) VALUES (?1, ?2, ?3)",
                 params![id, name_of(&new.url, None), new.url.as_str()],
@@ -1126,6 +1124,25 @@ mod tests {
             .insert(&new("https://example.org/c.bin", "/d"))
             .unwrap();
         assert_eq!(next.0, first.0 + 2);
+    }
+
+    #[test]
+    fn a_row_that_a_script_made_keeps_its_id_after_its_removal() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO downloads (id, url, dir, state, added_ms)
+                 VALUES (41, 'https://example.org/a.bin', x'2f64', 'queued', 0);
+                 INSERT INTO downloads (id, url, dir, state, added_ms)
+                 VALUES (7, 'https://example.org/b.bin', x'2f64', 'queued', 0);",
+            )
+            .unwrap();
+        store.remove(DownloadId(41)).unwrap();
+        let next = store
+            .insert(&new("https://example.org/c.bin", "/d"))
+            .unwrap();
+        assert_eq!(next, DownloadId(42));
     }
 
     #[test]
