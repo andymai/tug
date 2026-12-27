@@ -2378,6 +2378,10 @@ mod tests {
         std::thread::scope(|scope| {
             let in_use = library.settings.lock().unwrap();
             let update = scope.spawn(|| library.update_settings(limited.clone()));
+            let started = std::time::Instant::now();
+            while library.store.try_lock().is_ok() && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             std::thread::sleep(Duration::from_millis(100));
             assert!(
                 library.store.try_lock().is_err(),
