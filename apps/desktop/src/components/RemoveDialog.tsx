@@ -1,10 +1,11 @@
 import { type SubmitEvent, useEffect, useId, useRef, useState } from "react";
 
 import { focusRow } from "../lib/dom";
-import { useDownloads } from "../state/context";
+import { useDownloads, useDownloadsStore } from "../state/context";
 import { Button } from "./Button";
 
 function RemoveForm({ ids, titleId }: { ids: readonly number[]; titleId: string }) {
+  const store = useDownloadsStore();
   const items = useDownloads((s) => s.items);
   const cancel = useDownloads((s) => s.cancelRemove);
   const removeMany = useDownloads((s) => s.removeMany);
@@ -14,9 +15,9 @@ function RemoveForm({ ids, titleId }: { ids: readonly number[]; titleId: string 
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const [first] = ids;
     void removeMany(ids, deleteFiles).then(() => {
-      if (first !== undefined) focusRow(first);
+      const row = store.getState().selected ?? ids[0];
+      if (row !== undefined) focusRow(row);
     });
   };
 
