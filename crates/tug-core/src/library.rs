@@ -815,11 +815,11 @@ impl Library {
         if download.state != DownloadState::Paused || running.contains_key(&id) {
             return Ok(false);
         }
+        delete_files(&download)?;
         self.store()?.remove(id)?;
         drop(running);
         self.keep_inspection(id, None);
         self.changed(id);
-        delete_files(&download)?;
         Ok(true)
     }
 
