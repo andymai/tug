@@ -3,8 +3,10 @@
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use mdm_engine::state::{ResumeState, state_path};
 use mdm_labserver::{Config, LabServer, content};
 use tug_core::{
     AddOptions, ConnectionStatus, Cookies, Download, DownloadId, DownloadState, EventKind, Library,
@@ -210,6 +212,87 @@ async fn downloads_running_at_shutdown_resume_when_the_library_opens() {
     assert_eq!(state_of(&library, id), DownloadState::Downloading);
     tick_until(&library, |l| state_of(l, id) == DownloadState::Done).await;
     assert_intact(&library.get(id).unwrap().file.unwrap(), 17, 6 << 20);
+}
+
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ended = self.0.kill().and_then(|()| self.0.wait());
+    }
+}
+
+// Runs in a process of its own, which ends only by a kill or, when the test is gone, by the clock.
+async fn download_until_killed(link: &str, home: &Path) {
+    let library = Library::open(Store::open(&home.join("tug.db")).unwrap())
+        .await
+        .unwrap();
+    let slow = AddOptions {
+        speed_limit: Some(1 << 20),
+        ..AddOptions::default()
+    };
+    let url = link.parse().unwrap();
+    library
+        .add_with(url, home, &Origin::default(), slow)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        library.tick().await.unwrap();
+        library.record_progress().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_whose_process_was_killed_goes_on_to_an_intact_file() {
+    const LINK: &str = "TUG_TEST_KILLED_LINK";
+    const HOME: &str = "TUG_TEST_KILLED_HOME";
+    if let (Ok(link), Some(home)) = (std::env::var(LINK), std::env::var_os(HOME)) {
+        return download_until_killed(&link, Path::new(&home)).await;
+    }
+
+    let lab = LabServer::start(Config::default()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut process = Process(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_download_whose_process_was_killed_goes_on_to_an_intact_file",
+            ])
+            .env(LINK, lab.url("/gen/16M/killed.iso?seed=59"))
+            .env(HOME, dir.path())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let file = dir.path().join("killed.iso");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ResumeState::load(&state_path(&file)).is_ok_and(|saved| saved.downloaded() > 0) {
+        assert!(Instant::now() < deadline, "no progress was saved");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(process.0.try_wait().unwrap().is_none(), "it still runs");
+    drop(process);
+
+    let store = Store::open(&dir.path().join("tug.db")).unwrap();
+    let killed = store.list().unwrap().remove(0);
+    assert_eq!(killed.state, DownloadState::Downloading);
+    assert!(!file.exists() && killed.received > 0);
+
+    let library = Library::open(store).await.unwrap();
+    library.set_options(killed.id, None, None).await.unwrap();
+    tick_until(&library, |l| state_of(l, killed.id) == DownloadState::Done).await;
+    assert_intact(&file, 59, 16 << 20);
+    assert_eq!(
+        kinds(&library, killed.id),
+        [
+            EventKind::Added,
+            EventKind::Started,
+            EventKind::Resumed,
+            EventKind::Finished
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
