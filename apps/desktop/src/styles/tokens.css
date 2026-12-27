@@ -45,6 +45,9 @@
   --space-8: 32px;
   --row-height: 40px;
   --sidebar-width: 232px;
+  --dialog-sm: min(440px, calc(100vw - 48px));
+  --dialog-md: min(480px, calc(100vw - 48px));
+  --dialog-lg: min(560px, calc(100vw - 48px));
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -153,6 +156,9 @@
   --spacing-8: var(--space-8);
   --spacing-row-height: var(--row-height);
   --spacing-sidebar-width: var(--sidebar-width);
+  --spacing-dialog-sm: var(--dialog-sm);
+  --spacing-dialog-md: var(--dialog-md);
+  --spacing-dialog-lg: var(--dialog-lg);
   --radius-xs: var(--radius-xs);
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);

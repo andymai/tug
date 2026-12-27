@@ -80,7 +80,7 @@ export function RemoveDialog() {
       onClose={() => {
         if (open) cancel();
       }}
-      className="m-auto w-[min(440px,calc(100vw-48px))] rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog"
+      className="m-auto w-dialog-sm rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog"
     >
       {ids !== null && <RemoveForm key={ids.join(",")} ids={ids} titleId={titleId} />}
     </dialog>

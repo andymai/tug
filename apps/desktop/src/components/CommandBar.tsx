@@ -162,7 +162,7 @@ export function CommandBar() {
         pending.current = null;
         run?.();
       }}
-      className="mx-auto mt-[12vh] mb-auto w-[min(560px,calc(100vw-48px))] overflow-hidden rounded-lg border border-line bg-surface-raised p-0 text-ink shadow-dialog"
+      className="mx-auto mt-[12vh] mb-auto w-dialog-lg overflow-hidden rounded-lg border border-line bg-surface-raised p-0 text-ink shadow-dialog"
     >
       <h2 id={labelId} className="sr-only">
         Command bar
