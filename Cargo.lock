@@ -6034,7 +6034,7 @@ dependencies = [
 
 [[package]]
 name = "tug-core"
-version = "0.47.5"
+version = "0.47.6"
 dependencies = [
  "dirs",
  "http",
@@ -6054,7 +6054,7 @@ dependencies = [
 
 [[package]]
 name = "tug-desktop"
-version = "0.47.5"
+version = "0.47.6"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -6076,7 +6076,7 @@ dependencies = [
 
 [[package]]
 name = "tug-host"
-version = "0.47.5"
+version = "0.47.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -6087,7 +6087,7 @@ dependencies = [
 
 [[package]]
 name = "tug-ipc"
-version = "0.47.5"
+version = "0.47.6"
 dependencies = [
  "serde",
  "serde_json",

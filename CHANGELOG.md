@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.6](https://github.com/andymai/tug/compare/v0.47.5...v0.47.6) (2026-12-27)
+
+
+### Bug Fixes
+
+* **core:** keep a cancelled download whose files cannot go ([#236](https://github.com/andymai/tug/issues/236)) ([15aba16](https://github.com/andymai/tug/commit/15aba162ecdd1f301fe4b8c37ba8be0868cdea2b))
+
 ## [0.47.5](https://github.com/andymai/tug/compare/v0.47.4...v0.47.5) (2026-12-27)
 
 
