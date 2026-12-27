@@ -52,6 +52,13 @@ id = "RUSTSEC-2026-0709"
 ignoreUntil = 2027-03-01
 reason = "rquickjs-sys 0.14 via mdm-engine: the engine runs JavaScript only for a proxy auto-config script, and Tug never sets a proxy; removed when mdm-engine moves to rquickjs 0.15"
 
+# ksni 0.3 (the tray) and tauri-plugin-opener 2.x (Show in folder) ask for zbus ^5,
+# and no 5.x release has the fix. Tug's own zbus is 6.9 or later, which has it.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0724"
+ignoreUntil = 2027-03-01
+reason = "zbus 5 via ksni 0.3 and tauri-plugin-opener 2.x: both use only the session bus, where only the user's own programs can send messages, and downloads do not use D-Bus; removed when both move to zbus 6"
+
 # The MDM engine reaches chrono twice: librqbit-dht 9.1 (rqbit's DHT, under
 # mdm-torrent) and suppaftp 12 (mdm-engine's FTP client). Tug never names chrono.
 [[IgnoredVulns]]
