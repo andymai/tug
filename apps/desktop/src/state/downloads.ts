@@ -432,6 +432,7 @@ export function createDownloadsStore(backend: Backend) {
                 const item = state.items.find((download) => download.id === id);
                 if (item === undefined) return;
                 if (state.overlay !== null) state.setOverlay(null);
+                state.closeMenu();
                 state.reveal(id);
               });
           })
