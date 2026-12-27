@@ -24,7 +24,7 @@ const MB = 1 << 20;
 const GB = 1 << 30;
 const TICK_MS = 100;
 const TICKS_A_SECOND = 1000 / TICK_MS;
-const RATE = Math.round(18.4 * MB);
+const RATE = Math.ceil(18.4 * MB);
 
 export interface MockBackend extends Backend {
   tick(): void;
