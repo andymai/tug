@@ -1,0 +1,23 @@
+.cargo/audit.toml
+  s_04275a2972060d::t_8e7514705b0bcb 3
+deny.toml
+  s_04275a2972060d::t_3591fb1618855b 10
+osv-scanner.toml
+  s_04275a2972060d::t_5c45dd6a4df9ea 55-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "90330f46abee0a390c5584d04074a950827aee2f",
+  "prompts": {},
+  "sessions": {
+    "s_04275a2972060d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f31bc3d9-7c42-4f3b-aa99-ead3fc098bcb",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
