@@ -469,6 +469,7 @@ mod tests {
 
         assert!(gate.due(start + Duration::from_millis(2_050), true));
         assert!(!gate.due(start + Duration::from_millis(2_150), false));
+        assert!(!gate.due(start + Duration::from_millis(3_000), false));
         assert!(gate.due(start + Duration::from_millis(3_050), false));
     }
 

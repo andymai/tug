@@ -1,6 +1,6 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -328,6 +328,10 @@ fn manifest(family: Family, path: &str) -> Vec<u8> {
 }
 
 fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    write_staged(path, bytes, mode, &STAGED)
+}
+
+fn write_staged(path: &Path, bytes: &[u8], mode: u32, numbers: &AtomicU64) -> io::Result<()> {
     if fs::read(path).is_ok_and(|old| old == bytes) {
         return fs::set_permissions(path, Permissions::from_mode(mode));
     }
@@ -335,26 +339,39 @@ fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     fs::create_dir_all(dir)?;
-    let mut staged = name.to_os_string();
-    staged.push(format!(
-        ".{}-{}.new",
-        std::process::id(),
-        STAGED.fetch_add(1, Ordering::Relaxed)
-    ));
-    let staged = dir.join(staged);
-    let result = stage(&staged, bytes, mode).and_then(|()| fs::rename(&staged, path));
+    let (staged, file) = stage(dir, name, mode, numbers)?;
+    let result = fill(file, bytes, mode).and_then(|()| fs::rename(&staged, path));
     if result.is_err() {
         let _removed = fs::remove_file(&staged);
     }
     result
 }
 
-fn stage(staged: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(staged)?;
+// A crash can leave a staged file behind, and a later Tug can get the same process ID.
+// Another Tug can also have that ID in its sandbox, so a file that is there stays.
+fn stage(dir: &Path, name: &OsStr, mode: u32, numbers: &AtomicU64) -> io::Result<(PathBuf, File)> {
+    loop {
+        let mut staged = name.to_os_string();
+        staged.push(format!(
+            ".{}-{}.new",
+            std::process::id(),
+            numbers.fetch_add(1, Ordering::Relaxed)
+        ));
+        let staged = dir.join(staged);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&staged)
+        {
+            Ok(file) => return Ok((staged, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn fill(mut file: File, bytes: &[u8], mode: u32) -> io::Result<()> {
     file.write_all(bytes)?;
     file.set_permissions(Permissions::from_mode(mode))
 }
@@ -595,6 +612,39 @@ mod tests {
         });
         assert!(contents.contains(&fs::read(&file).unwrap()));
         assert_eq!(leftovers(file.parent().unwrap()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_file_that_a_crash_left_behind_stops_no_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("io.github.andymai.tug.json");
+        for number in 0..3 {
+            let name = format!(
+                "io.github.andymai.tug.json.{}-{number}.new",
+                std::process::id()
+            );
+            fs::write(dir.path().join(name), "half").unwrap();
+        }
+
+        let numbers = AtomicU64::new(0);
+        write_staged(&file, b"whole", 0o644, &numbers).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"whole");
+        assert_eq!(leftovers(dir.path()).len(), 3);
+        assert_eq!(numbers.into_inner(), 4, "it tried each name that was taken");
+    }
+
+    #[test]
+    fn a_write_that_fails_says_why_and_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("tug-host");
+        fs::create_dir(&folder).unwrap();
+        let taken = write_file(&folder, b"host", 0o755).unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::IsADirectory);
+
+        let long = dir.path().join("x".repeat(255));
+        let refused = write_file(&long, b"host", 0o755).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidFilename);
+        assert_eq!(leftovers(dir.path()), Vec::<String>::new());
     }
 
     #[test]
