@@ -1,0 +1,50 @@
+crates/tug-core/src/library.rs
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 120-149,252,278,283-285,499,691-692,694,700-701,715,717-718,791-792,794,829,831,834,850,854,863,865,874-875,900-905,933,951,953,956,972,975,1009-1016,1098,1196-1209,1248,1251,1270,1272-1281,1298,1307-1308,1311-1313,1316,1318,1334,1471,1599-1604,1617,1624,1630,1637,1889-2085,2381-2384
+apps/desktop/src/backend/tauri.ts
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 2,24,26,32-41,70-72,75-76,78-89
+packaging/io.github.andymai.Tug.metainfo.xml
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 30,34,38,42,46,50,71
+CHANGELOG.md
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 3-9
+apps/desktop/src-tauri/src/browsers.rs
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 1,3,331-334,342-343,350-374,617-648
+  s_16e4c3aefa66e5::t_ca04a0fea7cbf6 649
+.release-please-manifest.json
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 2
+crates/tug-core/src/progress.rs
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 122
+apps/desktop/src/backend/mock.test.ts
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 75-118,283-310
+apps/desktop/src/state/downloads.test.ts
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 411-418
+apps/desktop/src/state/downloads.ts
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 541
+apps/desktop/src/backend/tauri.test.ts
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 5,9,105-137
+apps/extension/package.json
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 3
+apps/desktop/src/backend/mock.ts
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 26-27,69-75,331,399-425,445-447,450-454,469,534,560,604,687-688
+apps/desktop/src-tauri/src/tray.rs
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 472
+Cargo.toml
+  s_16e4c3aefa66e5::t_4414f04e36b9fa 11
+Cargo.lock
+  s_16e4c3aefa66e5::t_153b7e9658fa58 6037,6057,6079,6090
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "29a70fa415d8d6dcad5e4bed586d287d76c6099a",
+  "prompts": {},
+  "sessions": {
+    "s_16e4c3aefa66e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1e0bb5d-a6d5-415e-99cf-262d4d8a7573",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
