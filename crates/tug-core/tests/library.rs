@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -316,6 +318,33 @@ async fn only_a_paused_download_goes_when_removed_if_paused() {
         library.resume(waiting).await,
         Err(LibraryError::Unknown(_))
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_download_whose_files_cannot_go_stays_in_the_list() {
+    let lab = LabServer::start(Config::default()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(Store::open_in_memory().unwrap())
+        .await
+        .unwrap();
+    let url = lab.url("/gen/6M/kept.bin?seed=47&rate=1M").parse().unwrap();
+    let id = library.add(url, dir.path()).await.unwrap();
+    received_at_least(&library, id, 1 << 20).await;
+    library.pause(id).await.unwrap();
+
+    let writable = |mode| std::fs::set_permissions(dir.path(), Permissions::from_mode(mode));
+    writable(0o555).unwrap();
+    let refused = library.remove_if_paused(id).await;
+    writable(0o755).unwrap();
+    assert!(
+        matches!(refused, Err(LibraryError::Delete { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(library.get(id).unwrap().state, DownloadState::Paused);
+
+    assert!(library.remove_if_paused(id).await.unwrap());
+    assert!(library.list().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 async fn limited(max_active: u32) -> Library {
