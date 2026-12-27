@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.5](https://github.com/andymai/tug/compare/v0.47.4...v0.47.5) (2026-12-27)
+
+
+### Bug Fixes
+
+* **core:** keep the end of a download that the database refuses ([#227](https://github.com/andymai/tug/issues/227)) ([8fff56d](https://github.com/andymai/tug/commit/8fff56df6a37b346eee0fd1a9290dc3cfc6ddc41))
+
 ## [0.47.4](https://github.com/andymai/tug/compare/v0.47.3...v0.47.4) (2026-12-27)
 
 
