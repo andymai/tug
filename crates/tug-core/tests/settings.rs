@@ -105,6 +105,42 @@ async fn the_global_speed_limit_holds_downloads_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn downloads_that_run_at_once_share_the_global_speed_limit() {
+    let lab = LabServer::start(Config::default()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(Store::open_in_memory().unwrap())
+        .await
+        .unwrap();
+    library
+        .update_settings(Settings {
+            speed_limit: Some(1 << 20),
+            ..library.settings().unwrap()
+        })
+        .unwrap();
+
+    let started = Instant::now();
+    let mut ids = Vec::new();
+    for seed in [7, 8] {
+        let url = lab
+            .url(&format!("/gen/2M/shared{seed}.bin?seed={seed}"))
+            .parse()
+            .unwrap();
+        ids.push(library.add(url, dir.path()).await.unwrap());
+    }
+    assert_eq!(library.tick().await.unwrap().live.len(), 2);
+    for id in ids {
+        finish(&library, id).await;
+    }
+    // The limit lets one second's bytes through at once, so the four take three seconds or
+    // more. With a limit for each download they take two.
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(2800),
+        "2 files of 2 MB at 1 MB/s took {took:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lifting_the_limit_speeds_up_a_running_download() {
     let lab = LabServer::start(Config::default()).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
