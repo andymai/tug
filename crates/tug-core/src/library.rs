@@ -241,9 +241,15 @@ impl Library {
     ) -> Result<DownloadId, LibraryError> {
         let id = self.insert(url, dir, origin, &options, None)?;
         if !options.paused {
-            self.pump().await?;
+            self.start_added().await;
         }
         Ok(id)
+    }
+
+    // The download is in the queue already, so an error here must not look like an
+    // add that failed. The next tick tries again and tells the reason.
+    async fn start_added(&self) {
+        let _ = self.pump().await;
     }
 
     // Before the download starts, Tug saves it under the name; after it finishes,
@@ -456,7 +462,7 @@ impl Library {
         dir: &Path,
     ) -> Result<DownloadId, LibraryError> {
         let id = self.insert_torrent(source, dir, false).await?;
-        self.pump().await?;
+        self.start_added().await;
         Ok(id)
     }
 
@@ -1923,6 +1929,19 @@ mod tests {
             .await;
         assert!(added.is_err());
         assert!(library.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_add_that_is_in_the_list_does_not_fail_when_it_cannot_start() {
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        library.store().unwrap().refuse_states();
+        let url: Url = "https://example.org/a.bin".parse().unwrap();
+        let id = library.add(url, Path::new("/d")).await.unwrap();
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Queued);
+        let tick = library.tick().await.unwrap();
+        assert!(tick.error.is_some_and(|e| e.contains("refused")));
     }
 
     #[tokio::test(flavor = "multi_thread")]

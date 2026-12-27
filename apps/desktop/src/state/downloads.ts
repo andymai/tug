@@ -879,7 +879,7 @@ export function createDownloadsStore(backend: Backend) {
         // A newer form covers the list, so the reason shows there too.
         const late = () => {
           const { adding } = get();
-          return adding.open && reason !== null ? { adding: { ...adding, error: reason } } : {};
+          return adding.open && adding.error === null && reason !== null ? { adding: { ...adding, error: reason } } : {};
         };
         if (added.length === 0) {
           if (ours()) set({ adding: { ...get().adding, busy: false, error: reason } });

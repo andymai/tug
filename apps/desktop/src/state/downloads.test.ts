@@ -601,6 +601,28 @@ describe("downloads store", () => {
     expect(store.getState().items.map((d) => d.name)).toEqual(["good.iso"]);
   });
 
+  it("keeps the newer form's own error when an older add fails after it", async () => {
+    const backend = createMockBackend();
+    let failOld: (reason: Error) => void = () => undefined;
+    const store = createDownloadsStore({
+      ...backend,
+      add: (url) =>
+        url.endsWith("old.iso")
+          ? new Promise((_resolve, reject) => {
+              failOld = reject;
+            })
+          : Promise.reject(new Error("the folder isn't there")),
+    });
+    store.getState().openAdd("https://example.org/old.iso");
+    const old = store.getState().addLinks(["https://example.org/old.iso"]);
+    store.getState().openAdd("https://example.org/new.iso");
+    await store.getState().addLinks(["https://example.org/new.iso"]);
+    failOld(new Error("the disk is full"));
+    await old;
+    expect(store.getState().adding.error).toContain("new.iso: the folder isn't there");
+    expect(store.getState().notice).toContain("old.iso: the disk is full");
+  });
+
   it("loads the history of the selected download only", async () => {
     const { store } = await ready();
     const fedora = store.getState().items.find((d) => d.name === "fedora.iso");

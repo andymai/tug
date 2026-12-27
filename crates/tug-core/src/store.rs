@@ -396,11 +396,13 @@ impl Store {
         self.atomically(|| {
             // SQLite would give the id of the newest download, once removed, to the
             // next one, and what still names the old one would act on the new one.
-            let id: i64 =
-                self.conn
-                    .query_row("UPDATE last_id SET id = id + 1 RETURNING id", [], |row| {
-                        row.get(0)
-                    })?;
+            // A script can add a row on its own, so the list counts too.
+            let id: i64 = self.conn.query_row(
+                "UPDATE last_id SET id = 1 + MAX(id, (SELECT IFNULL(MAX(id), 0) FROM downloads))
+                 RETURNING id",
+                [],
+                |row| row.get(0),
+            )?;
             self.conn.execute(
                 "INSERT INTO downloads (id, url, dir, state, added_ms, position)
                  VALUES (?1, ?2, ?3, ?4, ?5, (SELECT IFNULL(MAX(position), 0) + 1 FROM downloads))",
@@ -803,6 +805,15 @@ impl Store {
     }
 
     #[cfg(test)]
+    pub(crate) fn refuse_states(&self) {
+        let trigger = "CREATE TRIGGER refuse_states BEFORE UPDATE OF state ON downloads
+             BEGIN SELECT RAISE(ABORT, 'refused'); END";
+        if let Err(e) = self.conn.execute_batch(trigger) {
+            panic!("could not refuse the states: {e}");
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn refuse_setting(&self, key: &str) {
         let trigger = format!(
             "CREATE TRIGGER refuse_setting BEFORE INSERT ON settings WHEN NEW.key = '{key}'
@@ -1075,6 +1086,26 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(matches!(Store::open(&path), Err(StoreError::Sqlite(_))));
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_add_goes_past_a_row_that_a_script_made() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store
+            .insert(&new("https://example.org/a.bin", "/d"))
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO downloads (url, dir, state, added_ms)
+                 VALUES ('https://example.org/b.bin', x'2f64', 'queued', 0)",
+                [],
+            )
+            .unwrap();
+        let next = store
+            .insert(&new("https://example.org/c.bin", "/d"))
+            .unwrap();
+        assert_eq!(next.0, first.0 + 2);
     }
 
     #[test]
