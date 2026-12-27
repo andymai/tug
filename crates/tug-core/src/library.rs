@@ -1023,7 +1023,7 @@ impl Library {
             Some(_) => event(EventKind::Resumed, now, Some(download.received), None),
             None => event(EventKind::Started, now, None, None),
         };
-        self.launch(download.id, &started, running, || {
+        self.launch(download, &started, running, || {
             let transfer = match (resumable, &download.own_name) {
                 (Some(file), _) => Transfer::resume(file, &options)?,
                 (None, Some(name)) => {
@@ -1038,27 +1038,46 @@ impl Library {
         })
     }
 
-    // The row says downloading only if the transfer starts. An event that can't be
-    // saved is lost, but the download runs.
+    // The row changes first, so a download that the database refuses never starts. A
+    // start that fails settles like any other end. An event that can't be saved is
+    // lost, but the download runs.
     fn launch(
         &self,
-        id: DownloadId,
+        download: &Download,
         started: &Event,
         running: &mut HashMap<DownloadId, Running>,
-        start: impl FnOnce() -> Result<Running, LibraryError>,
+        start: impl FnOnce() -> Result<Running, TransferError>,
     ) -> Result<(), LibraryError> {
-        let store = self.store()?;
-        let writes = store.begin()?;
-        store.set_state(id, DownloadState::Downloading, None, started.at)?;
-        let entry = start()?;
-        if let Err(e) = writes.commit() {
-            entry.transfer.stop();
-            return Err(StoreError::from(e).into());
+        let id = download.id;
+        self.store()?
+            .set_state(id, DownloadState::Downloading, None, started.at)?;
+        match start() {
+            Ok(entry) => {
+                running.insert(id, entry);
+                Ok(self.store()?.add_event(id, started)?)
+            }
+            Err(error) => {
+                self.stopping().insert(id, DownloadState::Failed);
+                let last = Progress {
+                    received: download.received,
+                    total: download.size,
+                    ..Progress::starting()
+                };
+                let saved = self.save_end(
+                    id,
+                    Ended {
+                        at: started.at,
+                        last,
+                        outcome: Err(error),
+                        learned: None,
+                    },
+                );
+                if !self.stopping().contains_key(&id) {
+                    self.news().settled.push(id);
+                }
+                saved
+            }
         }
-        running.insert(id, entry);
-        let kept = store.add_event(id, started);
-        drop(store);
-        Ok(kept?)
     }
 
     fn launch_torrent(
@@ -1080,7 +1099,7 @@ impl Library {
             dir: download.dir.clone(),
             files: self.store()?.torrent_files(download.id)?,
         };
-        self.launch(download.id, &started, running, || {
+        self.launch(download, &started, running, || {
             Ok(Running {
                 transfer: Transfer::torrent(Arc::clone(swarm), job, Arc::clone(&self.limiter)),
                 file_recorded: false,
@@ -1457,15 +1476,13 @@ mod tests {
         assert_eq!(library.get(id).unwrap().state, DownloadState::Done);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_start_that_fails_still_settles_when_its_history_cannot_be_written() {
-        let lab = LabServer::start(Config::default()).await.unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let library = Library::open(Store::open_in_memory().unwrap())
-            .await
-            .unwrap();
+    async fn paused_with_a_broken_state_file(
+        lab: &LabServer,
+        dir: &Path,
+        library: &Library,
+    ) -> DownloadId {
         let url = lab.url("/gen/4M/b.bin?seed=7&rate=1M").parse().unwrap();
-        let id = library.add(url, dir.path()).await.unwrap();
+        let id = library.add(url, dir).await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         let file = loop {
             let tick = library.tick().await.unwrap();
@@ -1481,6 +1498,17 @@ mod tests {
         library.pause(id).await.unwrap();
         std::fs::write(state_path(&file), "not a state file").unwrap();
         library.tick().await.unwrap();
+        id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_that_fails_still_settles_when_its_history_cannot_be_written() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = paused_with_a_broken_state_file(&lab, dir.path(), &library).await;
         library.store().unwrap().break_events();
 
         assert!(
@@ -1489,6 +1517,32 @@ mod tests {
         );
         assert_eq!(library.get(id).unwrap().state, DownloadState::Failed);
         assert_eq!(library.tick().await.unwrap().settled, [id]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_start_that_the_database_refuses_is_saved_on_a_later_tick() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = paused_with_a_broken_state_file(&lab, dir.path(), &library).await;
+        let refuse = |on| {
+            let store = library.store().unwrap();
+            store.refuse_state(DownloadState::Failed, on);
+        };
+        refuse(true);
+
+        assert!(library.resume(id).await.is_err(), "the end can't be saved");
+        let tick = library.tick().await.unwrap();
+        assert!(tick.error.is_some_and(|e| e.contains("refused")));
+        assert_eq!(tick.settled, []);
+
+        refuse(false);
+        assert_eq!(library.tick().await.unwrap().settled, [id]);
+        let failed = library.get(id).unwrap();
+        assert_eq!(failed.state, DownloadState::Failed);
+        assert!(failed.received > 0 && failed.error.is_some());
     }
 
     async fn running(lab: &LabServer, dir: &Path, library: &Library, seed: u32) -> DownloadId {
@@ -1722,14 +1776,20 @@ mod tests {
         let library = Library::open(Store::open_in_memory().unwrap())
             .await
             .unwrap();
-        library.store().unwrap().refuse_starts(true);
+        library
+            .store()
+            .unwrap()
+            .refuse_state(DownloadState::Downloading, true);
         let add = |seed: u32| {
             let link = lab.url(&format!("/gen/4M/{seed}.bin?seed={seed}&rate=1M"));
             library.add(link.parse().unwrap(), dir.path())
         };
         let (unreadable, next) = (add(22).await.unwrap(), add(23).await.unwrap());
         library.store().unwrap().break_origin(unreadable);
-        library.store().unwrap().refuse_starts(false);
+        library
+            .store()
+            .unwrap()
+            .refuse_state(DownloadState::Downloading, false);
 
         let tick = library.tick().await.unwrap();
         assert_eq!((tick.error, tick.settled), (None, vec![unreadable]));
@@ -1992,7 +2052,10 @@ mod tests {
         let library = Library::open(Store::open_in_memory().unwrap())
             .await
             .unwrap();
-        library.store().unwrap().refuse_starts(true);
+        library
+            .store()
+            .unwrap()
+            .refuse_state(DownloadState::Downloading, true);
         let url = lab.url("/gen/4M/a.bin?seed=24&rate=1M").parse().unwrap();
         let id = library.add(url, dir.path()).await.unwrap();
         let state = || library.get(id).unwrap().state;
@@ -2001,7 +2064,10 @@ mod tests {
         assert!(tick.error.is_some_and(|e| e.contains("refused")));
         assert_eq!((tick.settled, state()), (vec![], DownloadState::Queued));
 
-        library.store().unwrap().refuse_starts(false);
+        library
+            .store()
+            .unwrap()
+            .refuse_state(DownloadState::Downloading, false);
         assert_eq!(library.tick().await.unwrap().error, None);
         assert_eq!(state(), DownloadState::Downloading);
         assert_eq!(library.tick().await.unwrap().live.len(), 1);

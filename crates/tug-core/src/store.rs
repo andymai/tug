@@ -374,15 +374,10 @@ impl Store {
         if !self.conn.is_autocommit() {
             return writes();
         }
-        let tx = self.begin()?;
+        let tx = self.conn.unchecked_transaction()?;
         let written = writes()?;
         tx.commit()?;
         Ok(written)
-    }
-
-    // The writes from here to the commit are saved together, or not at all.
-    pub(crate) fn begin(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
-        Ok(self.conn.unchecked_transaction()?)
     }
 
     pub fn insert(&self, new: &NewDownload) -> Result<DownloadId, StoreError> {
@@ -815,14 +810,17 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(crate) fn refuse_starts(&self, refuse: bool) {
+    pub(crate) fn refuse_state(&self, state: DownloadState, refuse: bool) {
+        let name = state.as_str();
         let change = if refuse {
-            "CREATE TRIGGER refuse_starts BEFORE UPDATE OF state ON downloads
-             WHEN NEW.state = 'downloading' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            format!(
+                "CREATE TRIGGER refuse_{name} BEFORE UPDATE OF state ON downloads
+                 WHEN NEW.state = '{name}' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            )
         } else {
-            "DROP TRIGGER refuse_starts"
+            format!("DROP TRIGGER refuse_{name}")
         };
-        if let Err(e) = self.conn.execute_batch(change) {
+        if let Err(e) = self.conn.execute_batch(&change) {
             panic!("could not change what the states refuse: {e}");
         }
     }
