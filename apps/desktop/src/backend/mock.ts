@@ -23,7 +23,8 @@ import {
 const MB = 1 << 20;
 const GB = 1 << 30;
 const TICK_MS = 100;
-const RATE = 18.4 * MB;
+const TICKS_A_SECOND = 1000 / TICK_MS;
+const RATE = Math.ceil(18.4 * MB);
 
 export interface MockBackend extends Backend {
   tick(): void;
@@ -62,6 +63,13 @@ function attempt<T>(action: () => T): Promise<T> {
     return Promise.resolve(action());
   } catch (error) {
     return Promise.reject(BackendError.from(error));
+  }
+}
+
+// Rust reads these as unsigned whole numbers, so Tauri refuses any other before a command runs.
+function checkWhole(...values: (number | null)[]) {
+  for (const value of values) {
+    if (value !== null && (!Number.isInteger(value) || value < 0)) throw new BackendError("internal", `expected a whole number, zero or more, not ${String(value)}`);
   }
 }
 
@@ -320,7 +328,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
       const end = Math.min(size, start + share);
       return { start, cursor: Math.min(end, start + Math.round((received / count) * pace(at))), end };
     }).filter((segment) => segment.end > segment.start);
-    const rate = (limitNow() ?? RATE) / count;
+    const rate = rateEach() / count;
     const host = new URL(download.url).hostname;
     const connections =
       state === "downloading"
@@ -388,6 +396,33 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     return Math.min(slow.limit, settings.speedLimit ?? slow.limit);
   };
 
+  const moving = () => [...downloads.values()].filter((d) => d.state === "downloading" && d.size !== null);
+
+  // One limit holds for all the running downloads together.
+  const rateEach = () => {
+    const limit = limitNow();
+    return limit === null ? RATE : limit / Math.max(1, moving().length);
+  };
+
+  // What the last tick left over, in whole parts of a byte: a second's ticks make one.
+  // Fractions would lose a byte to rounding.
+  let owed = 0;
+  let turn = 0;
+
+  // The bytes that a tick gives each running download. One that can't be shared goes to each in turn.
+  const shares = (count: number) => {
+    if (count === 0) return [];
+    owed += limitNow() ?? RATE * count;
+    const bytes = Math.floor(owed / TICKS_A_SECOND);
+    owed %= TICKS_A_SECOND;
+    const each = Array.from({ length: count }, () => Math.floor(bytes / count));
+    for (let rest = bytes % count; rest > 0; rest--) {
+      turn = (turn + 1) % count;
+      each[turn] = (each[turn] ?? 0) + 1;
+    }
+    return each;
+  };
+
   // Only a schedule moves downloads on a tick, so without one the seeded states stay for the screenshots.
   const keepHours = () => {
     if (settings.schedule === null) return 0;
@@ -407,15 +442,17 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
 
   const tick = () => {
     revision += keepHours();
-    const perTick = Math.floor((limitNow() ?? RATE) / (1000 / TICK_MS));
+    const rate = rateEach();
+    // A speed is a whole number, as in Rust, and a download that moves has one.
+    const speed = Math.max(1, Math.round(rate));
     const updates: ProgressUpdate[] = [];
     const settled: number[] = [];
-    for (const download of downloads.values()) {
-      if (download.state !== "downloading" || download.size === null) continue;
-      const step = Math.min(perTick, download.size - download.received);
-      download.received += step;
+    const running = moving();
+    const steps = shares(running.length);
+    for (const [at, download] of running.entries()) {
+      if (download.size === null) continue;
+      download.received += Math.min(steps[at] ?? 0, download.size - download.received);
       download.file ??= `${download.dir}/${download.name}`;
-      const speed = step * (1000 / TICK_MS);
       if (download.received >= download.size) {
         download.state = "done";
         download.finishedMs = now();
@@ -429,7 +466,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
           received: download.received,
           total: download.size,
           speed,
-          leftMs: speed > 0 ? Math.ceil(((download.size - download.received) / speed) * 1000) : null,
+          leftMs: Math.ceil(((download.size - download.received) / rate) * 1000),
           connections: settings.connections,
         });
       }
@@ -494,6 +531,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     },
     add: (url, dir, options) =>
       attempt(() => {
+        checkWhole(options?.connections ?? null, options?.speedLimit ?? null);
         const torrent = isTorrent(trimmed(url));
         // A torrent takes only paused, as in Rust.
         if (!torrent) checkOwn(options?.connections ?? null, options?.speedLimit ?? null);
@@ -519,6 +557,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
       }),
     setOptions: (id, connections, speedLimit) =>
       attempt(() => {
+        checkWhole(connections, speedLimit);
         checkOwn(connections, speedLimit);
         const download = find(id);
         download.connections = connections;
@@ -562,6 +601,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     torrentView: (id) => attempt(() => torrentOf(find(id))),
     chooseFiles: (id, files) =>
       attempt(() => {
+        checkWhole(...files);
         const download = find(id);
         if (!download.url.startsWith("magnet:")) throw new BackendError("invalid", "this is not a magnet link or a .torrent file");
         if (download.state === "done") throw new BackendError("invalid", "a finished torrent's files are there already");
@@ -644,6 +684,8 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     settings: () => Promise.resolve({ ...settings }),
     updateSettings: (patch) =>
       attempt(() => {
+        const hours = [patch.schedule, patch.slowHours?.hours ?? null].flatMap((entry) => (entry === null ? [] : [entry.days, entry.start, entry.stop]));
+        checkWhole(patch.connections, patch.maxActive, patch.speedLimit, patch.slowHours?.limit ?? null, ...hours, ...Object.values(patch.widths));
         // As SettingsDto::apply, then Settings::validate, in its order.
         const next: Settings = { ...patch, excludedSites: patch.excludedSites.map((entry) => siteOf(entry) ?? entry) };
         const invalid = (message: string) => new BackendError("invalid", message);

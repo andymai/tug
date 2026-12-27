@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn();
 const listen = vi.fn();
+const getCurrentWindow = vi.fn();
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow }));
 
 const { NOTICE_EVENT, PROGRESS_EVENT, tauriBackend } = await import("./tauri");
 const { BackendError } = await import("./backend");
@@ -100,4 +102,37 @@ describe("tauri backend", () => {
     expect(error).toBeInstanceOf(BackendError);
     expect(error).toMatchObject({ kind: "notFound", message: "there is no download 9" });
   });
+
+  it.each([
+    ["onProgress", () => tauriBackend.onProgress(() => undefined)],
+    ["onNotice", () => tauriBackend.onNotice(() => undefined)],
+    ["onColorScheme", () => tauriBackend.onColorScheme(() => undefined)],
+    ["onCaptures", () => tauriBackend.onCaptures(() => undefined)],
+    ["onFocusDownload", () => tauriBackend.onFocusDownload(() => undefined)],
+  ])("turns %s's error into a BackendError", async (_, subscribe) => {
+    listen.mockRejectedValueOnce("event.listen not allowed");
+    const error: unknown = await subscribe().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BackendError);
+    expect(error).toMatchObject({ kind: "internal", message: "event.listen not allowed" });
+  });
+
+  it.each(["minimize", "toggleMaximize", "close", "startResize", "isMaximized", "onMaximized"] as const)(
+    "turns the window's %s error into a BackendError",
+    async (name) => {
+      const refuse = () => Promise.reject(new Error("window not allowed"));
+      getCurrentWindow.mockReturnValue({ minimize: refuse, toggleMaximize: refuse, close: refuse, startResizeDragging: refuse, isMaximized: refuse, onResized: refuse });
+      const controls = tauriBackend.windowControls;
+      const run = {
+        minimize: () => controls?.minimize(),
+        toggleMaximize: () => controls?.toggleMaximize(),
+        close: () => controls?.close(),
+        startResize: () => controls?.startResize("North"),
+        isMaximized: () => controls?.isMaximized(),
+        onMaximized: () => controls?.onMaximized(() => undefined),
+      }[name];
+      const error: unknown = await run()?.catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BackendError);
+      expect(error).toMatchObject({ kind: "internal", message: "window not allowed" });
+    },
+  );
 });
