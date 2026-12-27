@@ -1543,6 +1543,7 @@ mod tests {
         let failed = library.get(id).unwrap();
         assert_eq!(failed.state, DownloadState::Failed);
         assert!(failed.received > 0 && failed.error.is_some());
+        assert_eq!(failed.size, Some(4 << 20), "the size stays known");
     }
 
     async fn running(lab: &LabServer, dir: &Path, library: &Library, seed: u32) -> DownloadId {
@@ -2071,6 +2072,26 @@ mod tests {
         assert_eq!(library.tick().await.unwrap().error, None);
         assert_eq!(state(), DownloadState::Downloading);
         assert_eq!(library.tick().await.unwrap().live.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_whose_commit_fails_sends_no_request_and_stays_in_the_queue() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        library
+            .store()
+            .unwrap()
+            .refuse_commit(DownloadState::Downloading);
+        let url = lab.url("/gen/64K/a.bin?seed=25").parse().unwrap();
+        let id = library.add(url, dir.path()).await.unwrap();
+        let tick = library.tick().await.unwrap();
+        assert!(tick.error.is_some_and(|e| e.contains("FOREIGN KEY")));
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Queued);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(lab.log().is_empty(), "{:?}", lab.log());
     }
 
     #[tokio::test(flavor = "multi_thread")]

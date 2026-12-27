@@ -823,6 +823,20 @@ impl Store {
         }
     }
 
+    // The write itself goes through, and the COMMIT after it fails.
+    #[cfg(test)]
+    pub(crate) fn refuse_commit(&self, state: DownloadState) {
+        let change = format!(
+            "CREATE TABLE refused (id INTEGER REFERENCES downloads (id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER refuse_commit AFTER UPDATE OF state ON downloads
+             WHEN NEW.state = '{}' BEGIN INSERT INTO refused VALUES (0); END",
+            state.as_str()
+        );
+        if let Err(e) = self.conn.execute_batch(&change) {
+            panic!("could not refuse the commit: {e}");
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn break_origin(&self, id: DownloadId) {
         let write = "INSERT INTO origins (download_id, referrer) VALUES (?1, X'FF')";
