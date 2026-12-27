@@ -1,5 +1,5 @@
 import { RotateCw } from "lucide-react";
-import { memo, type ReactNode, useEffect, useRef } from "react";
+import { memo, type ReactNode } from "react";
 
 import type { Download } from "../backend/backend";
 import { type Column, type ColumnId, hostOf, typeOf } from "../lib/columns";
@@ -41,15 +41,6 @@ export const DownloadRow = memo(function DownloadRow({ download, columns, rank, 
   const resume = useDownloads((s) => s.resume);
   const fresh = useDownloads((s) => s.fresh.includes(download.id));
   const settleFresh = useDownloads((s) => s.settleFresh);
-  const wantsFocus = useDownloads((s) => s.focusRequest === download.id);
-  const requestFocus = useDownloads((s) => s.requestFocus);
-  const row = useRef<HTMLTableRowElement>(null);
-
-  useEffect(() => {
-    if (!wantsFocus) return;
-    row.current?.focus();
-    requestFocus(null);
-  }, [wantsFocus, requestFocus]);
 
   const look = STATES[download.state];
   const received = live?.received ?? download.received;
@@ -129,7 +120,6 @@ export const DownloadRow = memo(function DownloadRow({ download, columns, rank, 
 
   return (
     <tr
-      ref={row}
       data-download={download.id}
       aria-selected={marked}
       tabIndex={tabbable ? 0 : -1}

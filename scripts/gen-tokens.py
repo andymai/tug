@@ -62,6 +62,7 @@ def render(tokens: dict) -> str:
 
     out.append("@theme inline {")
     out += [f"  --color-{t['name']}: var(--{t['name']});" for t in colors]
+    out += [f"  --spacing-{t['name'].removeprefix('space-')}: var(--{t['name']});" for t in tokens["spacing"]["tokens"]]
     out += [f"  --radius-{t['name'].removeprefix('radius-')}: var(--{t['name']});" for t in tokens["radius"]["tokens"]]
     out += [f"  --shadow-{t['name'].removeprefix('shadow-')}: var(--{t['name']});" for t in shadows]
     out += [f"  --font-{key}: var(--family-{key});" for key in tokens["type"]["families"]]

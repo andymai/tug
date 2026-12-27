@@ -365,7 +365,7 @@ export function AddDialog() {
       onClose={() => {
         if (open) closeAdd();
       }}
-      className="m-auto w-[min(560px,calc(100vw-48px))] rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog"
+      className="m-auto w-dialog-lg rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog"
     >
       {open && <AddForm titleId={titleId} />}
     </dialog>

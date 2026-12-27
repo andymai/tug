@@ -6,7 +6,7 @@ import { App } from "./App";
 import type { Backend } from "./backend/backend";
 import { createMockBackend, type SeedDownload, type MockOptions } from "./backend/mock";
 import { SHOWCASE } from "./backend/showcase";
-import { createDownloadsStore } from "./state/downloads";
+import { createDownloadsStore, type DownloadsState } from "./state/downloads";
 import "./styles/app.css";
 
 const NOW = Date.UTC(2026, 10, 8, 13, 5);
@@ -60,6 +60,73 @@ async function capture(window: ReturnType<typeof page.elementLocator>, name: str
 afterEach(async () => {
   document.getElementById("root")?.remove();
   await page.viewport(1100, 720);
+});
+
+async function behind(what: (state: DownloadsState, first: number) => void, options: MockOptions = {}) {
+  const { backend, store } = await open(SHOWCASE, {}, options);
+  const rows = document.querySelectorAll<HTMLElement>("[data-download]");
+  const first = Number(rows[0]?.dataset.download);
+  const shown = Number(rows[3]?.dataset.download);
+  act(() => {
+    store.getState().select(first);
+    rows[0]?.focus();
+  });
+  act(() => {
+    what(store.getState(), first);
+  });
+  act(() => {
+    backend.focus(shown);
+  });
+  await vi.waitFor(() => {
+    expect(store.getState().selected).toBe(shown);
+  });
+  return { store, first, shown };
+}
+
+function focusedDownload(): number | null {
+  const id = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.download : undefined;
+  return id === undefined ? null : Number(id);
+}
+
+describe("a notification's download", () => {
+  it.each<[string, (state: DownloadsState) => void]>([
+    ["the command bar", (state) => { state.setOverlay("commands"); }],
+    ["the keyboard shortcuts", (state) => { state.setOverlay("shortcuts"); }],
+    ["a row's menu", (state) => { state.openMenu({ x: 300, y: 200 }, { kind: "rows" }); }],
+  ])("closes %s and takes the focus", async (_, show) => {
+    const { shown } = await behind(show);
+    expect(document.querySelector("dialog[open], [role='menu']")).toBeNull();
+    expect(focusedDownload()).toBe(shown);
+  });
+
+  it.each<[string, (state: DownloadsState, first: number) => void, MockOptions]>([
+    ["add dialog", (state) => { state.openAdd("https://example.org/notes.pdf"); }, {}],
+    ["remove dialog", (state, first) => { state.askRemove([first]); }, {}],
+    ["capture sheet", () => undefined, { captures: ["https://media.example.net/talk.mp4"] }],
+  ])("leaves the %s open, and takes the focus when it closes", async (_, show, options) => {
+    const { shown } = await behind(show, options);
+    const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
+    expect(dialog?.contains(document.activeElement)).toBe(true);
+    act(() => {
+      dialog?.requestClose();
+    });
+    await vi.waitFor(() => {
+      expect(dialog?.open).toBe(false);
+      expect(focusedDownload()).toBe(shown);
+    });
+  });
+
+  it("keeps the focus after the remove dialog removes another download", async () => {
+    const { store, first, shown } = await behind((state, id) => {
+      state.askRemove([id]);
+    });
+    fireEvent.click(within(document.body).getByRole("button", { name: "Remove" }));
+    await vi.waitFor(() => {
+      expect(store.getState().items.some((download) => download.id === first)).toBe(false);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(focusedDownload()).toBe(shown);
+  });
 });
 
 describe("main window", () => {
@@ -422,20 +489,6 @@ describe("main window", () => {
       { captures: ["https://cdn.example.org/files/fedora-workstation-44-x86_64.iso", "https://media.example.net/talk.mp4"] },
     );
     await capture(window, "capture-sheet");
-  });
-
-  it("moves focus past the command bar to the download a notification shows", async () => {
-    const { backend, store } = await open(SHOWCASE);
-    act(() => {
-      store.getState().setOverlay("commands");
-    });
-    const done = (await backend.list()).find((download) => download.state === "done");
-    act(() => {
-      backend.focus(done?.id ?? 0);
-    });
-    await vi.waitFor(() => {
-      expect(document.activeElement?.textContent).toContain(done?.name ?? "missing");
-    });
   });
 
   it("stays dark when the person picks dark, whatever the system says", async () => {

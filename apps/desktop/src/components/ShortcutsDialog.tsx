@@ -30,7 +30,7 @@ export function ShortcutsDialog() {
       onClose={() => {
         if (open) setOverlay(null);
       }}
-      className="m-auto w-[min(480px,calc(100vw-48px))] rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog outline-none"
+      className="m-auto w-dialog-md rounded-lg border border-line bg-surface-raised p-6 text-ink shadow-dialog outline-none"
     >
       {open && (
         <div className="flex flex-col gap-4">
