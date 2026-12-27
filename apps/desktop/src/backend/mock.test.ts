@@ -72,6 +72,50 @@ describe("mock backend", () => {
     expect((await backend.list())[0]?.received).toBe(Math.floor((2 * MB) / 10));
   });
 
+  it("shares the speed limit among the running downloads", async () => {
+    const backend = createMockBackend({ seed: ["https://example.org/a.bin", "https://example.org/b.bin"] });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit: MB });
+    const { batches } = await collect(backend);
+    for (let i = 0; i < 10; i++) backend.tick();
+    expect((await backend.list()).map((d) => d.received)).toEqual([MB / 2, MB / 2]);
+    expect(batches.at(-1)?.updates.map((u) => u.speed)).toEqual([MB / 2, MB / 2]);
+    const segments = await Promise.all((await backend.list()).map(async (d) => (await backend.inspect(d.id))?.connections ?? []));
+    const total = segments.flat().reduce((sum, connection) => sum + connection.speed, 0);
+    expect(total).toBeLessThanOrEqual(MB);
+  });
+
+  it.each([1, 3, 5])("moves %i bytes a second under a limit of that many", async (speedLimit) => {
+    const backend = createMockBackend({ seed: ["https://example.org/a.bin"] });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit });
+    for (let second = 1; second <= 3; second++) {
+      for (let i = 0; i < 10; i++) backend.tick();
+      expect((await backend.list())[0]?.received).toBe(second * speedLimit);
+    }
+  });
+
+  it("shows a speed and a time left for downloads that share less than a byte a second each", async () => {
+    const seed = ["https://example.org/a.bin", "https://example.org/b.bin"].map((url) => ({ url, size: 100 }));
+    const backend = createMockBackend({ seed });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit: 1 });
+    const { batches } = await collect(backend);
+    for (let i = 0; i < 20; i++) backend.tick();
+    expect(batches.at(-1)?.updates).toMatchObject([
+      { received: 1, speed: 1, leftMs: 198_000 },
+      { received: 1, speed: 1, leftMs: 198_000 },
+    ]);
+  });
+
+  it("gives each download its share of an odd limit, also when one ends", async () => {
+    const seed = [4, 100, 100].map((size, at) => ({ url: `https://example.org/${String(at)}.bin`, size }));
+    const backend = createMockBackend({ seed });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit: 10 });
+    const received = async () => (await backend.list()).map((d) => d.received);
+    for (let i = 0; i < 12; i++) backend.tick();
+    expect(await received()).toEqual([4, 4, 4]);
+    for (let i = 0; i < 10; i++) backend.tick();
+    expect(await received()).toEqual([4, 9, 9]);
+  });
+
   it("starts and stops downloads at the edges of the scheduled hours", async () => {
     let clock = new Date(2026, 10, 9, 0, 30).getTime();
     const backend = createMockBackend({ now: () => clock });
@@ -236,6 +280,34 @@ describe("mock backend", () => {
     const renamed = await backend.rename(fonts?.id ?? -1, "fonts.iso");
     expect(renamed.category).toBe("disk");
   });
+  it.each([
+    { connections: 1.5 },
+    { maxActive: 2.5 },
+    { speedLimit: -1 },
+    { speedLimit: 0.5 },
+    { widths: { size: 120.5 } },
+    { schedule: { days: 127, start: -60, stop: 120 } },
+    { schedule: { days: 127, start: 60, stop: 120.5 } },
+    { slowHours: { limit: -1, hours: { days: 127, start: 60, stop: 120 } } },
+  ])("refuses the settings %j, which Rust can't read as whole numbers", async (patch) => {
+    const backend = createMockBackend();
+    const before = await backend.settings();
+    await expect(backend.updateSettings({ ...before, ...patch })).rejects.toMatchObject({ kind: "internal" });
+    expect(await backend.settings()).toEqual(before);
+  });
+
+  it.each([
+    { connections: 1.5, speedLimit: null },
+    { connections: null, speedLimit: -1 },
+    { connections: null, speedLimit: 0.5 },
+  ])("refuses a download's own options %j, which Rust can't read as whole numbers", async (own) => {
+    const backend = createMockBackend({ seed: [{ url: "https://example.org/a.iso", state: "paused" }] });
+    const options = { paused: true, first: false, name: null, referrer: null, cookies: null, userAgent: null, ...own };
+    await expect(backend.setOptions(1, own.connections, own.speedLimit)).rejects.toMatchObject({ kind: "internal" });
+    await expect(backend.add("https://example.org/b.iso", undefined, options)).rejects.toMatchObject({ kind: "internal" });
+    expect(await backend.list()).toMatchObject([{ connections: null, speedLimit: null }]);
+  });
+
   it("checks headers as Tug does, before it adds a row", async () => {
     const backend = createMockBackend();
     const options = { paused: false, first: false, connections: null, speedLimit: null, name: null, cookies: null, userAgent: null };

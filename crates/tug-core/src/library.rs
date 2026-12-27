@@ -117,6 +117,36 @@ pub struct Tick {
     pub settled: Vec<DownloadId>,
     pub changed: Vec<DownloadId>,
     pub error: Option<String>,
+    pub locked: bool,
+}
+
+// Each write waits up to 5 seconds for a locked database, so the first one that finds
+// it locked ends the writes of its round. A later tick makes the rest.
+#[derive(Default)]
+struct Writes {
+    locked: bool,
+    error: Option<LibraryError>,
+}
+
+impl Writes {
+    fn make(&mut self, write: impl FnOnce() -> Result<(), LibraryError>) {
+        if !self.locked {
+            self.note(write());
+        }
+    }
+
+    fn note(&mut self, done: Result<(), LibraryError>) {
+        if let Err(e) = done {
+            if e.is_locked() {
+                self.locked = true;
+            }
+            self.error.get_or_insert(e);
+        }
+    }
+
+    fn finish(self) -> Result<(), LibraryError> {
+        self.error.map_or(Ok(()), Err)
+    }
 }
 
 // What changed outside a tick: the next tick reports it, so every reader of
@@ -219,7 +249,7 @@ impl Library {
                 }
             }
         }
-        library.pump().await?;
+        library.start_queued().await;
         Ok(library)
     }
 
@@ -245,14 +275,14 @@ impl Library {
     ) -> Result<DownloadId, LibraryError> {
         let id = self.insert(url, dir, origin, &options, None)?;
         if !options.paused {
-            self.start_added().await;
+            self.start_queued().await;
         }
         Ok(id)
     }
 
-    // The download is in the queue already, so an error here must not look like an
-    // add that failed. The next tick tries again and tells the reason.
-    async fn start_added(&self) {
+    // The downloads are in the queue already, so an error here must not look like an add
+    // or an opening that failed. The next tick tries again and tells the reason.
+    async fn start_queued(&self) {
         let _ = self.pump().await;
     }
 
@@ -466,7 +496,7 @@ impl Library {
         dir: &Path,
     ) -> Result<DownloadId, LibraryError> {
         let id = self.insert_torrent(source, dir, false).await?;
-        self.start_added().await;
+        self.start_queued().await;
         Ok(id)
     }
 
@@ -658,15 +688,17 @@ impl Library {
         };
         drop(running);
         entry.transfer.stop();
-        let settled = self.settle(settling, entry.transfer).await;
+        let mut writes = Writes::default();
+        self.settle(settling, entry.transfer, &mut writes).await;
         self.changed(id);
-        settled?;
+        writes.finish()?;
         self.pump().await
     }
 
     pub async fn pause_all(&self) -> Result<(), LibraryError> {
         let mut running = self.running.lock().await;
-        let held = self.hold_queue();
+        let mut writes = Writes::default();
+        writes.note(self.hold_queue());
         for target in self.stopping().values_mut() {
             if *target != DownloadState::Failed {
                 *target = DownloadState::Paused;
@@ -680,17 +712,10 @@ impl Library {
         for (entry, _) in &stopped {
             entry.transfer.stop();
         }
-        let mut first = held.err();
-        for (entry, settling) in stopped {
-            let id = settling.id;
-            if let Err(e) = self.settle(settling, entry.transfer).await {
-                first.get_or_insert(e);
-            }
-            self.changed(id);
-        }
+        self.end_stop(stopped, &mut writes).await;
         // A resume while the transfers ended queued its download again.
-        let pumped = self.pump().await;
-        first.map_or(pumped, Err)
+        self.pump_in(&mut writes).await;
+        writes.finish()
     }
 
     pub async fn resume_all(&self) -> Result<Vec<DownloadId>, LibraryError> {
@@ -763,9 +788,10 @@ impl Library {
         if let Some((entry, settling)) = self.take(&mut running, id, DownloadState::Paused) {
             entry.transfer.stop();
             let ended = self.end(id, entry.transfer).await;
-            let settled = self.record_end(settling, ended);
+            let mut writes = Writes::default();
+            self.record_end(settling, ended, &mut writes);
             self.changed(id);
-            settled?;
+            writes.finish()?;
         }
         let download = self.get(id)?;
         if download.is_torrent() {
@@ -800,21 +826,12 @@ impl Library {
     pub async fn tick(&self) -> Result<Tick, LibraryError> {
         let mut live = Vec::new();
         let mut ended = Vec::new();
-        let mut error = None;
-        // Each write waits for a locked database, so the first one that finds it locked
-        // ends the writes of this tick. The next tick tries again.
-        let mut locked = false;
+        let mut writes = Writes::default();
         let mut running = self.running.lock().await;
-        if let Err(e) = self.save_all_unsaved() {
-            locked = e.is_locked();
-            error.get_or_insert_with(|| e.to_string());
-        }
+        self.save_all_unsaved(&mut writes);
         for (&id, entry) in running.iter_mut() {
             let progress = entry.transfer.progress();
-            if !locked && let Err(e) = self.keep_learned(id, entry, progress.file.as_deref()) {
-                locked = e.is_locked();
-                error.get_or_insert_with(|| e.to_string());
-            }
+            self.keep_learned(id, entry, progress.file.as_deref(), &mut writes);
             if matches!(progress.phase, Phase::Done | Phase::Failed | Phase::Stopped) {
                 ended.push(id);
             } else {
@@ -830,13 +847,11 @@ impl Library {
             let id = settling.id;
             let end = self.end(id, entry.transfer).await;
             let running = self.running.lock().await;
-            if let Err(e) = self.record_end(settling, end) {
-                error.get_or_insert_with(|| e.to_string());
-            }
+            self.record_end(settling, end, &mut writes);
             // Under the run lock, or a rename that saves this end at the same time
             // could report it too.
             if !self.stopping().contains_key(&id) {
-                self.news().settled.push(id);
+                self.report(id);
             }
             drop(running);
         }
@@ -845,13 +860,9 @@ impl Library {
             self.limiter.set(in_use.speed_limit_now());
             in_use.clone()
         };
-        if let Err(e) = self.close_hours(&settings).await {
-            error.get_or_insert_with(|| e.to_string());
-        }
+        self.close_hours(&settings, &mut writes).await;
         // Also picks up a raised limit and a download that a failed start left behind.
-        if let Err(e) = self.pump().await {
-            error.get_or_insert_with(|| e.to_string());
-        }
+        self.pump_in(&mut writes).await;
         let news = std::mem::take(&mut *self.news());
         let mut changed = news.changed;
         changed.sort_unstable();
@@ -860,7 +871,8 @@ impl Library {
             live,
             settled: news.settled,
             changed,
-            error,
+            error: writes.error.map(|e| e.to_string()),
+            locked: writes.locked,
         })
     }
 
@@ -883,6 +895,12 @@ impl Library {
         let filled = self.fill(&mut running);
         drop(running);
         filled
+    }
+
+    async fn pump_in(&self, writes: &mut Writes) {
+        if !writes.locked {
+            writes.note(self.pump().await);
+        }
     }
 
     // Starts waiting downloads in queue order while fewer than the limit run.
@@ -912,7 +930,7 @@ impl Library {
                 let reason = e.to_string();
                 let store = self.store()?;
                 store.set_state(id, DownloadState::Failed, Some(&reason), now)?;
-                self.news().settled.push(id);
+                self.report(id);
                 store.add_event(
                     id,
                     &event(
@@ -930,12 +948,12 @@ impl Library {
 
     // Outside the schedule's hours, running downloads go back to the queue and
     // keep their place, so they go on when the hours come again.
-    async fn close_hours(&self, settings: &Settings) -> Result<(), LibraryError> {
+    async fn close_hours(&self, settings: &Settings, writes: &mut Writes) {
         if within_hours(settings) {
-            return Ok(());
+            return;
         }
         let stopped = self.begin_stop().await;
-        self.end_stop(stopped).await
+        self.end_stop(stopped, writes).await;
     }
 
     async fn begin_stop(&self) -> Vec<(Running, Settling<'_>)> {
@@ -951,16 +969,12 @@ impl Library {
         stopped
     }
 
-    async fn end_stop(&self, stopped: Vec<(Running, Settling<'_>)>) -> Result<(), LibraryError> {
-        let mut first = None;
+    async fn end_stop(&self, stopped: Vec<(Running, Settling<'_>)>, writes: &mut Writes) {
         for (entry, settling) in stopped {
             let id = settling.id;
-            if let Err(e) = self.settle(settling, entry.transfer).await {
-                first.get_or_insert(e);
-            }
+            self.settle(settling, entry.transfer, writes).await;
             self.changed(id);
         }
-        first.map_or(Ok(()), Err)
     }
 
     fn hold(&self, download: &Download) -> Result<(), LibraryError> {
@@ -990,6 +1004,14 @@ impl Library {
 
     fn changed(&self, id: DownloadId) {
         self.news().changed.push(id);
+    }
+
+    // Once in a tick: an alert shows the state that the download has by then.
+    fn report(&self, id: DownloadId) {
+        let mut news = self.news();
+        if !news.settled.contains(&id) {
+            news.settled.push(id);
+        }
     }
 
     fn hold_queue(&self) -> Result<(), LibraryError> {
@@ -1073,7 +1095,7 @@ impl Library {
                     },
                 );
                 if !self.stopping().contains_key(&id) {
-                    self.news().settled.push(id);
+                    self.report(id);
                 }
                 saved
             }
@@ -1171,27 +1193,21 @@ impl Library {
         id: DownloadId,
         entry: &mut Running,
         file: Option<&Path>,
-    ) -> Result<(), LibraryError> {
-        let torrent: Result<(), LibraryError> = entry
-            .transfer
-            .keep_torrent(|hash, torrent| Ok(self.store()?.set_torrent(id, hash, torrent)?));
-        if torrent.as_ref().is_err_and(LibraryError::is_locked) {
-            return torrent;
+        writes: &mut Writes,
+    ) {
+        writes.make(|| {
+            entry
+                .transfer
+                .keep_torrent(|hash, torrent| Ok(self.store()?.set_torrent(id, hash, torrent)?))
+        });
+        if let Some(file) = file.filter(|_| !entry.file_recorded) {
+            writes.make(|| {
+                self.store()?.set_file(id, file)?;
+                entry.file_recorded = true;
+                self.changed(id);
+                Ok(())
+            });
         }
-        let Some(file) = file.filter(|_| !entry.file_recorded) else {
-            return torrent;
-        };
-        let kept = self.keep_file(id, file);
-        if kept.is_ok() {
-            entry.file_recorded = true;
-            self.changed(id);
-        }
-        torrent.and(kept)
-    }
-
-    fn keep_file(&self, id: DownloadId, file: &Path) -> Result<(), LibraryError> {
-        self.store()?.set_file(id, file)?;
-        Ok(())
     }
 
     // Under the run lock: the download settles as `target`, unless a pause or resume
@@ -1229,12 +1245,11 @@ impl Library {
         true
     }
 
-    async fn settle(&self, settling: Settling<'_>, transfer: Transfer) -> Result<(), LibraryError> {
+    async fn settle(&self, settling: Settling<'_>, transfer: Transfer, writes: &mut Writes) {
         let ended = self.end(settling.id, transfer).await;
         let running = self.running.lock().await;
-        let recorded = self.record_end(settling, ended);
+        self.record_end(settling, ended, writes);
         drop(running);
-        recorded
     }
 
     // Can take a while, and the row still says downloading in that time.
@@ -1252,9 +1267,18 @@ impl Library {
     }
 
     // Under the run lock, so a pause or resume can't change the state in between.
-    fn record_end(&self, mut settling: Settling<'_>, ended: Ended) -> Result<(), LibraryError> {
+    fn record_end(&self, mut settling: Settling<'_>, ended: Ended, writes: &mut Writes) {
         settling.settled = true;
-        self.save_end(settling.id, ended)
+        if writes.locked {
+            self.keep_end(settling.id, ended);
+        } else {
+            writes.note(self.save_end(settling.id, ended));
+        }
+    }
+
+    fn keep_end(&self, id: DownloadId, ended: Ended) {
+        self.unsaved().insert(id, ended);
+        self.settled.notify_waiters();
     }
 
     // Under the run lock too. An event that can't be saved is lost, but the end
@@ -1271,8 +1295,7 @@ impl Library {
         let event = match saved {
             Ok(event) => event,
             Err(e) => {
-                self.unsaved().insert(id, ended);
-                self.settled.notify_waiters();
+                self.keep_end(id, ended);
                 return Err(e);
             }
         };
@@ -1281,25 +1304,20 @@ impl Library {
         Ok(self.store()?.add_event(id, &event)?)
     }
 
-    // Under the run lock. A locked database ends the round: each try waits for it,
-    // and no other call gets the run lock in that time.
-    fn save_all_unsaved(&self) -> Result<(), LibraryError> {
+    // Under the run lock.
+    fn save_all_unsaved(&self, writes: &mut Writes) {
         let waiting: Vec<DownloadId> = self.unsaved().keys().copied().collect();
-        let mut first = Ok(());
         for id in waiting {
-            let unsaved = self.unsaved().remove(&id);
-            let Some(end) = unsaved else { continue };
-            let saved = self.save_end(id, end);
-            if !self.stopping().contains_key(&id) {
-                self.news().settled.push(id);
-            }
-            let locked = saved.as_ref().is_err_and(LibraryError::is_locked);
-            first = first.and(saved);
-            if locked {
+            if writes.locked {
                 break;
             }
+            let unsaved = self.unsaved().remove(&id);
+            let Some(end) = unsaved else { continue };
+            writes.note(self.save_end(id, end));
+            if !self.stopping().contains_key(&id) {
+                self.report(id);
+            }
         }
-        first
     }
 
     // Tries again to save an end that the database refused. False when none waits.
@@ -1313,7 +1331,7 @@ impl Library {
         {
             return Err(e);
         }
-        self.news().settled.push(id);
+        self.report(id);
         Ok(true)
     }
 
@@ -1450,6 +1468,7 @@ mod tests {
     use mdm_labserver::{Config, LabServer};
 
     use super::*;
+    use crate::progress::{ProgressStream, StreamOptions};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_download_still_settles_when_its_history_cannot_be_written() {
@@ -1577,6 +1596,12 @@ mod tests {
         id
     }
 
+    async fn end_stop(library: &Library, stopped: Vec<(Running, Settling<'_>)>) {
+        let mut writes = Writes::default();
+        library.end_stop(stopped, &mut writes).await;
+        writes.finish().unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pause_or_resume_while_the_hours_stop_a_download_decides_how_it_settles() {
         let lab = LabServer::start(Config::default()).await.unwrap();
@@ -1589,27 +1614,27 @@ mod tests {
         let id = running(&lab, dir.path(), &library, 1).await;
         let stopping = library.begin_stop().await;
         library.pause(id).await.unwrap();
-        library.end_stop(stopping).await.unwrap();
+        end_stop(&library, stopping).await;
         assert_eq!(state(id), DownloadState::Paused, "a pause holds");
 
         library.resume(id).await.unwrap();
         let stopping = library.begin_stop().await;
         library.pause(id).await.unwrap();
         library.resume(id).await.unwrap();
-        library.end_stop(stopping).await.unwrap();
+        end_stop(&library, stopping).await;
         assert_eq!(state(id), DownloadState::Queued, "a later resume wins");
 
         library.resume(id).await.unwrap();
         let stopping = library.begin_stop().await;
         library.pause_all().await.unwrap();
-        library.end_stop(stopping).await.unwrap();
+        end_stop(&library, stopping).await;
         assert_eq!(state(id), DownloadState::Paused, "pause all reaches it");
 
         library.resume(id).await.unwrap();
         let stopping = library.begin_stop().await;
         library.pause(id).await.unwrap();
         assert!(library.resume_all().await.unwrap().contains(&id));
-        library.end_stop(stopping).await.unwrap();
+        end_stop(&library, stopping).await;
         assert_eq!(state(id), DownloadState::Queued, "resume all reaches it");
     }
 
@@ -1859,6 +1884,203 @@ mod tests {
         assert!(tick.settled.is_empty() && tick.error.is_some());
 
         assert_eq!(library.tick().await.unwrap().settled, ids);
+    }
+
+    fn locked(path: &Path) -> rusqlite::Connection {
+        let other = rusqlite::Connection::open(path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        other
+    }
+
+    async fn all_done(library: &Library) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut running = library.running.lock().await;
+            if running
+                .values()
+                .all(|entry| entry.transfer.progress().phase == Phase::Done)
+            {
+                for entry in running.values_mut() {
+                    entry.file_recorded = true;
+                }
+                return;
+            }
+            drop(running);
+            assert!(Instant::now() < deadline, "the downloads never ended");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tick_waits_once_for_a_locked_database_when_downloads_end() {
+        static TRIES: AtomicU32 = AtomicU32::new(0);
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let library = Library::open(Store::open(&path).unwrap()).await.unwrap();
+        let two = Settings {
+            max_active: 2,
+            ..library.settings().unwrap()
+        };
+        library.update_settings(two).unwrap();
+        let add = |seed: u32| {
+            let link = lab.url(&format!("/gen/64K/{seed}.bin?seed={seed}"));
+            library.add(link.parse().unwrap(), dir.path())
+        };
+        let ended = [add(31).await.unwrap(), add(32).await.unwrap()];
+        let waiting = add(33).await.unwrap();
+        all_done(&library).await;
+        library.store().unwrap().when_locked(|_| {
+            TRIES.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+
+        let other = locked(&path);
+        let tick = library.tick().await.unwrap();
+        assert_eq!(TRIES.load(Ordering::Relaxed), 1);
+        assert!(tick.settled.is_empty() && tick.error.is_some());
+
+        drop(other);
+        let tick = library.tick().await.unwrap();
+        assert_eq!((tick.settled.as_slice(), tick.error), (&ended[..], None));
+        assert_eq!(
+            [ended[0], ended[1], waiting].map(|id| library.get(id).unwrap().state),
+            [
+                DownloadState::Done,
+                DownloadState::Done,
+                DownloadState::Downloading
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_waits_once_for_a_locked_database() {
+        static TRIES: AtomicU32 = AtomicU32::new(0);
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let library = Library::open(Store::open(&path).unwrap()).await.unwrap();
+        let ids = [
+            running_at(&lab, dir.path(), &library, 34, "100K").await,
+            running_at(&lab, dir.path(), &library, 35, "100K").await,
+        ];
+        library.store().unwrap().when_locked(|_| {
+            TRIES.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+
+        let other = locked(&path);
+        assert!(library.pause_all().await.is_err());
+        assert_eq!(TRIES.load(Ordering::Relaxed), 1);
+        drop(other);
+        assert_eq!(library.tick().await.unwrap().error, None);
+        for id in ids {
+            assert_eq!(library.get(id).unwrap().state, DownloadState::Paused);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_locked_database_ends_the_writes_of_a_tick_also_after_another_error() {
+        static TRIES: AtomicU32 = AtomicU32::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let library = Library::open(Store::open(&path).unwrap()).await.unwrap();
+        let [unfit, _, learned] = [1, 2, 3].map(|id| with_unsaved_end(&library, id));
+        library.stopping().remove(&learned);
+        library.unsaved().remove(&learned);
+        let entry = Running {
+            transfer: Transfer::torrent_that_learned("00", b"meta"),
+            file_recorded: false,
+        };
+        library.running.lock().await.insert(learned, entry);
+        library.unsaved().get_mut(&unfit).unwrap().last = Progress {
+            received: u64::MAX,
+            ..Progress::starting()
+        };
+        library.store().unwrap().when_locked(|_| {
+            TRIES.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+
+        let _other = locked(&path);
+        let tick = library.tick().await.unwrap();
+        assert!(tick.error.is_some_and(|e| e.contains("does not fit")));
+        assert_eq!(TRIES.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_batch_waits_once_for_a_locked_database() {
+        static TRIES: AtomicU32 = AtomicU32::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tug.db");
+        let library = Arc::new(Library::open(Store::open(&path).unwrap()).await.unwrap());
+        let url: Url = "magnet:?xt=urn:btih:00".parse().unwrap();
+        let id = insert(&library.store().unwrap(), url);
+        let entry = Running {
+            transfer: Transfer::torrent_that_learned("00", b"meta"),
+            file_recorded: false,
+        };
+        library.running.lock().await.insert(id, entry);
+        library.store().unwrap().when_locked(|_| {
+            TRIES.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+
+        let _other = locked(&path);
+        let options = StreamOptions {
+            interval: Duration::from_secs(60),
+            persist_every: 1,
+        };
+        let stream = ProgressStream::spawn(Arc::clone(&library), options);
+        let mut batches = stream.subscribe();
+        batches.changed().await.unwrap();
+        assert!(batches.borrow().error.is_some());
+        assert_eq!(TRIES.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pause_saved_late_and_a_start_that_fails_are_reported_once() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = running(&lab, dir.path(), &library, 36).await;
+        library.store().unwrap().refuse_writes(true);
+        assert!(library.pause(id).await.is_err());
+        library.resume(id).await.unwrap();
+        library.store().unwrap().refuse_writes(false);
+        let file = library.get(id).unwrap().file.unwrap();
+        std::fs::write(state_path(&file), "not a state file").unwrap();
+
+        assert_eq!(library.tick().await.unwrap().settled, [id]);
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Failed);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_library_opens_when_the_database_refuses_a_start() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let url = lab.url("/gen/4M/a.bin?seed=37&rate=1M").parse().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let new = NewDownload {
+            url,
+            dir: dir.path().to_owned(),
+            added: SystemTime::now(),
+        };
+        let id = store.insert(&new).unwrap();
+        store.refuse_state(DownloadState::Downloading, true);
+
+        let library = Library::open(store).await.unwrap();
+        let tick = library.tick().await.unwrap();
+        assert!(tick.error.is_some_and(|e| e.contains("refused")));
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Queued);
+        library
+            .store()
+            .unwrap()
+            .refuse_state(DownloadState::Downloading, false);
+        library.tick().await.unwrap();
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Downloading);
     }
 
     #[tokio::test]
@@ -2156,6 +2378,10 @@ mod tests {
         std::thread::scope(|scope| {
             let in_use = library.settings.lock().unwrap();
             let update = scope.spawn(|| library.update_settings(limited.clone()));
+            let started = std::time::Instant::now();
+            while library.store.try_lock().is_ok() && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             std::thread::sleep(Duration::from_millis(100));
             assert!(
                 library.store.try_lock().is_err(),

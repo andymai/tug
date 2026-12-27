@@ -538,6 +538,7 @@ export function createDownloadsStore(backend: Backend) {
             confirmed = next;
             saved = true;
           } catch (error) {
+            chooserFailed = false;
             set({ settingsError: BackendError.from(error).message });
           } finally {
             pending = pending.filter((entry) => entry.id !== id);
