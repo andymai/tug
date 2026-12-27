@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ksni::menu::StandardItem;
-use ksni::{Category, Handle, MenuItem, OfflineReason, Status, ToolTip, Tray, TrayMethods};
+use ksni::{Category, Handle, MenuItem, Status, ToolTip, Tray, TrayMethods};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tokio::sync::watch;
 use tug_core::{Batch, DownloadState, Library};
@@ -216,20 +216,20 @@ impl<R: Runtime> Tray for TugTray<R> {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         if let Some(window) = self.window() {
             toggle(&window);
         }
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.app
             .state::<TrayState<R>>()
             .online
             .store(true, Ordering::SeqCst);
     }
 
-    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         self.app
             .state::<TrayState<R>>()
             .online
@@ -244,7 +244,7 @@ impl<R: Runtime> Tray for TugTray<R> {
         vec![
             StandardItem {
                 label: "Open Tug".into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _| {
                     if let Some(window) = tray.window() {
                         show(&window);
                     }
@@ -256,21 +256,21 @@ impl<R: Runtime> Tray for TugTray<R> {
             StandardItem {
                 label: "Pause all".into(),
                 enabled: self.summary.downloading > 0,
-                activate: Box::new(|tray: &mut Self| tray.all(true)),
+                activate: Box::new(|tray: &mut Self, _| tray.all(true)),
                 ..StandardItem::default()
             }
             .into(),
             StandardItem {
                 label: "Resume all".into(),
                 enabled: self.summary.paused > 0,
-                activate: Box::new(|tray: &mut Self| tray.all(false)),
+                activate: Box::new(|tray: &mut Self, _| tray.all(false)),
                 ..StandardItem::default()
             }
             .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit Tug".into(),
-                activate: Box::new(|tray: &mut Self| tray.app.exit(0)),
+                activate: Box::new(|tray: &mut Self, _| tray.app.exit(0)),
                 ..StandardItem::default()
             }
             .into(),
@@ -390,7 +390,7 @@ pub fn spawn<R: Runtime>(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use tug_core::{DownloadId, Phase, Update};
+    use tug_core::{DownloadId, Phase, Store, Update};
 
     use super::*;
 
@@ -471,6 +471,47 @@ mod tests {
         assert!(!gate.due(start + Duration::from_millis(2_150), false));
         assert!(!gate.due(start + Duration::from_millis(3_000), false));
         assert!(gate.due(start + Duration::from_millis(3_050), false));
+    }
+
+    #[tokio::test]
+    async fn the_menu_offers_pause_all_and_resume_all_only_when_they_apply() {
+        fn rows<R: Runtime>(tray: &TugTray<R>) -> Vec<Option<(String, bool)>> {
+            tray.menu()
+                .into_iter()
+                .map(|item| match item {
+                    MenuItem::Standard(item) => Some((item.label, item.enabled)),
+                    _ => None,
+                })
+                .collect()
+        }
+        let row = |label: &str, enabled| Some((label.to_owned(), enabled));
+
+        let app = tauri::test::mock_app();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let mut tray = TugTray::new(app.handle().clone(), PathBuf::new(), Arc::new(library));
+        assert_eq!(
+            rows(&tray),
+            [
+                row("Open Tug", true),
+                None,
+                row("Pause all", false),
+                row("Resume all", false),
+                None,
+                row("Quit Tug", true),
+            ]
+        );
+
+        tray.summary = Summary {
+            downloading: 1,
+            paused: 2,
+            ..Summary::default()
+        };
+        assert_eq!(
+            rows(&tray)[2..4],
+            [row("Pause all", true), row("Resume all", true)]
+        );
     }
 
     #[test]
