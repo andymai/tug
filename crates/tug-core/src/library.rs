@@ -73,6 +73,10 @@ impl LibraryError {
     fn is_locked(&self) -> bool {
         matches!(self, Self::Store(e) if e.is_locked())
     }
+
+    fn is_refused(&self) -> bool {
+        matches!(self, Self::Store(e) if e.is_refused())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -883,6 +887,8 @@ impl Library {
 
     // Starts waiting downloads in queue order while fewer than the limit run.
     // A download that can't start fails on its own and doesn't hold up the rest.
+    // When the database refuses a start, the download keeps its place, and the
+    // next tick tries again.
     fn fill(&self, running: &mut HashMap<DownloadId, Running>) -> Result<(), LibraryError> {
         let settings = self.settings()?;
         let limit = usize::try_from(settings.max_active).unwrap_or(usize::MAX);
@@ -899,6 +905,9 @@ impl Library {
             }
             let download = self.get(id)?;
             if let Err(e) = self.launch_into(&download, running) {
+                if e.is_refused() {
+                    return Err(e);
+                }
                 let now = SystemTime::now();
                 let reason = e.to_string();
                 let store = self.store()?;
@@ -1009,31 +1018,47 @@ impl Library {
             limiter: Some(Arc::clone(&self.limiter)),
             origin: self.store()?.origin(download.id)?,
         };
-        let transfer = match (resumable, &download.own_name) {
-            (Some(file), _) => Transfer::resume(file, &options)?,
-            (None, Some(name)) => {
-                Transfer::start_as(download.url.clone(), &download.dir.join(name), &options)
-            }
-            (None, None) => Transfer::start(download.url.clone(), &download.dir, &options),
-        };
         let now = SystemTime::now();
         let started = match resumable {
             Some(_) => event(EventKind::Resumed, now, Some(download.received), None),
             None => event(EventKind::Started, now, None, None),
         };
-        {
-            let store = self.store()?;
-            store.set_state(download.id, DownloadState::Downloading, None, now)?;
-            store.add_event(download.id, &started)?;
-        }
-        running.insert(
-            download.id,
-            Running {
+        self.launch(download.id, &started, running, || {
+            let transfer = match (resumable, &download.own_name) {
+                (Some(file), _) => Transfer::resume(file, &options)?,
+                (None, Some(name)) => {
+                    Transfer::start_as(download.url.clone(), &download.dir.join(name), &options)
+                }
+                (None, None) => Transfer::start(download.url.clone(), &download.dir, &options),
+            };
+            Ok(Running {
                 transfer,
                 file_recorded: resumable.is_some(),
-            },
-        );
-        Ok(())
+            })
+        })
+    }
+
+    // The row says downloading only if the transfer starts. An event that can't be
+    // saved is lost, but the download runs.
+    fn launch(
+        &self,
+        id: DownloadId,
+        started: &Event,
+        running: &mut HashMap<DownloadId, Running>,
+        start: impl FnOnce() -> Result<Running, LibraryError>,
+    ) -> Result<(), LibraryError> {
+        let store = self.store()?;
+        let writes = store.begin()?;
+        store.set_state(id, DownloadState::Downloading, None, started.at)?;
+        let entry = start()?;
+        if let Err(e) = writes.commit() {
+            entry.transfer.stop();
+            return Err(StoreError::from(e).into());
+        }
+        running.insert(id, entry);
+        let kept = store.add_event(id, started);
+        drop(store);
+        Ok(kept?)
     }
 
     fn launch_torrent(
@@ -1049,29 +1074,18 @@ impl Library {
         } else {
             event(EventKind::Started, now, None, None)
         };
-        let transfer = Transfer::torrent(
-            Arc::clone(swarm),
-            TorrentJob {
-                magnet: download.url.to_string(),
-                torrent,
-                dir: download.dir.clone(),
-                files: self.store()?.torrent_files(download.id)?,
-            },
-            Arc::clone(&self.limiter),
-        );
-        {
-            let store = self.store()?;
-            store.set_state(download.id, DownloadState::Downloading, None, now)?;
-            store.add_event(download.id, &started)?;
-        }
-        running.insert(
-            download.id,
-            Running {
-                transfer,
+        let job = TorrentJob {
+            magnet: download.url.to_string(),
+            torrent,
+            dir: download.dir.clone(),
+            files: self.store()?.torrent_files(download.id)?,
+        };
+        self.launch(download.id, &started, running, || {
+            Ok(Running {
+                transfer: Transfer::torrent(Arc::clone(swarm), job, Arc::clone(&self.limiter)),
                 file_recorded: false,
-            },
-        );
-        Ok(())
+            })
+        })
     }
 
     // A torrent leaves librqbit's session with its download; one that finished
@@ -1685,6 +1699,46 @@ mod tests {
         assert!(events.iter().any(|e| e.kind == EventKind::Failed));
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_runs_when_the_event_of_its_start_cannot_be_saved() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let id = running(&lab, dir.path(), &library, 21).await;
+        library.pause(id).await.unwrap();
+        library.store().unwrap().break_events();
+        assert!(library.resume(id).await.is_err(), "the event is lost");
+        assert_eq!(library.get(id).unwrap().state, DownloadState::Downloading);
+        let tick = library.tick().await.unwrap();
+        assert_eq!((tick.error, tick.live.len()), (None, 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_with_an_unreadable_row_does_not_hold_up_the_next_one() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        library.store().unwrap().refuse_starts(true);
+        let add = |seed: u32| {
+            let link = lab.url(&format!("/gen/4M/{seed}.bin?seed={seed}&rate=1M"));
+            library.add(link.parse().unwrap(), dir.path())
+        };
+        let (unreadable, next) = (add(22).await.unwrap(), add(23).await.unwrap());
+        library.store().unwrap().break_origin(unreadable);
+        library.store().unwrap().refuse_starts(false);
+
+        let tick = library.tick().await.unwrap();
+        assert_eq!((tick.error, tick.settled), (None, vec![unreadable]));
+        assert_eq!(
+            [unreadable, next].map(|id| library.get(id).unwrap().state),
+            [DownloadState::Failed, DownloadState::Downloading]
+        );
+    }
+
     fn insert(store: &Store, url: Url) -> DownloadId {
         let new = NewDownload {
             url,
@@ -1931,17 +1985,26 @@ mod tests {
         assert!(library.list().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn an_add_that_is_in_the_list_does_not_fail_when_it_cannot_start() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_add_that_cannot_start_stays_in_the_queue_for_a_later_tick() {
+        let lab = LabServer::start(Config::default()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let library = Library::open(Store::open_in_memory().unwrap())
             .await
             .unwrap();
-        library.store().unwrap().refuse_states();
-        let url: Url = "https://example.org/a.bin".parse().unwrap();
-        let id = library.add(url, Path::new("/d")).await.unwrap();
-        assert_eq!(library.get(id).unwrap().state, DownloadState::Queued);
+        library.store().unwrap().refuse_starts(true);
+        let url = lab.url("/gen/4M/a.bin?seed=24&rate=1M").parse().unwrap();
+        let id = library.add(url, dir.path()).await.unwrap();
+        let state = || library.get(id).unwrap().state;
+        assert_eq!(state(), DownloadState::Queued);
         let tick = library.tick().await.unwrap();
         assert!(tick.error.is_some_and(|e| e.contains("refused")));
+        assert_eq!((tick.settled, state()), (vec![], DownloadState::Queued));
+
+        library.store().unwrap().refuse_starts(false);
+        assert_eq!(library.tick().await.unwrap().error, None);
+        assert_eq!(state(), DownloadState::Downloading);
+        assert_eq!(library.tick().await.unwrap().live.len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -126,6 +126,11 @@ impl StoreError {
     pub(crate) fn is_locked(&self) -> bool {
         matches!(self, Self::Sqlite(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy))
     }
+
+    // The database itself failed, so it is no fault of the row that was read or written.
+    pub(crate) fn is_refused(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.sqlite_error_code().is_some())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -369,10 +374,15 @@ impl Store {
         if !self.conn.is_autocommit() {
             return writes();
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.begin()?;
         let written = writes()?;
         tx.commit()?;
         Ok(written)
+    }
+
+    // The writes from here to the commit are saved together, or not at all.
+    pub(crate) fn begin(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
+        Ok(self.conn.unchecked_transaction()?)
     }
 
     pub fn insert(&self, new: &NewDownload) -> Result<DownloadId, StoreError> {
@@ -805,11 +815,23 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(crate) fn refuse_states(&self) {
-        let trigger = "CREATE TRIGGER refuse_states BEFORE UPDATE OF state ON downloads
-             BEGIN SELECT RAISE(ABORT, 'refused'); END";
-        if let Err(e) = self.conn.execute_batch(trigger) {
-            panic!("could not refuse the states: {e}");
+    pub(crate) fn refuse_starts(&self, refuse: bool) {
+        let change = if refuse {
+            "CREATE TRIGGER refuse_starts BEFORE UPDATE OF state ON downloads
+             WHEN NEW.state = 'downloading' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        } else {
+            "DROP TRIGGER refuse_starts"
+        };
+        if let Err(e) = self.conn.execute_batch(change) {
+            panic!("could not change what the states refuse: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn break_origin(&self, id: DownloadId) {
+        let write = "INSERT INTO origins (download_id, referrer) VALUES (?1, X'FF')";
+        if let Err(e) = self.conn.execute(write, [id.0]) {
+            panic!("could not break the origin: {e}");
         }
     }
 
@@ -1614,6 +1636,11 @@ mod tests {
         let id = store.insert(&new("https://example.org/a", "/d")).unwrap();
         let missing = DownloadId(id.get() + 1);
         assert!(!store.set_progress(missing, 1, None).unwrap());
+        let paused = |id| store.set_state(id, DownloadState::Paused, None, UNIX_EPOCH);
+        assert!(paused(id).unwrap());
+        assert!(!paused(missing).unwrap());
+        assert!(store.set_file(id, Path::new("/d/a")).unwrap());
+        assert!(!store.set_file(missing, Path::new("/d/b")).unwrap());
         assert!(store.remove(id).unwrap());
         assert!(!store.remove(id).unwrap());
         assert_eq!(store.get(id).unwrap(), None);
