@@ -328,6 +328,10 @@ fn manifest(family: Family, path: &str) -> Vec<u8> {
 }
 
 fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    write_staged(path, bytes, mode, &STAGED)
+}
+
+fn write_staged(path: &Path, bytes: &[u8], mode: u32, numbers: &AtomicU64) -> io::Result<()> {
     if fs::read(path).is_ok_and(|old| old == bytes) {
         return fs::set_permissions(path, Permissions::from_mode(mode));
     }
@@ -335,7 +339,7 @@ fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     fs::create_dir_all(dir)?;
-    let (staged, file) = stage(dir, name, mode)?;
+    let (staged, file) = stage(dir, name, mode, numbers)?;
     let result = fill(file, bytes, mode).and_then(|()| fs::rename(&staged, path));
     if result.is_err() {
         let _removed = fs::remove_file(&staged);
@@ -345,13 +349,13 @@ fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 
 // A crash can leave a staged file behind, and a later Tug can get the same process ID.
 // Another Tug can also have that ID in its sandbox, so a file that is there stays.
-fn stage(dir: &Path, name: &OsStr, mode: u32) -> io::Result<(PathBuf, File)> {
+fn stage(dir: &Path, name: &OsStr, mode: u32, numbers: &AtomicU64) -> io::Result<(PathBuf, File)> {
     loop {
         let mut staged = name.to_os_string();
         staged.push(format!(
             ".{}-{}.new",
             std::process::id(),
-            STAGED.fetch_add(1, Ordering::Relaxed)
+            numbers.fetch_add(1, Ordering::Relaxed)
         ));
         let staged = dir.join(staged);
         match OpenOptions::new()
@@ -614,8 +618,7 @@ mod tests {
     fn a_file_that_a_crash_left_behind_stops_no_write() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("io.github.andymai.tug.json");
-        let next = STAGED.load(Ordering::Relaxed);
-        for number in next..next + 3 {
+        for number in 0..3 {
             let name = format!(
                 "io.github.andymai.tug.json.{}-{number}.new",
                 std::process::id()
@@ -623,9 +626,11 @@ mod tests {
             fs::write(dir.path().join(name), "half").unwrap();
         }
 
-        write_file(&file, b"whole", 0o644).unwrap();
+        let numbers = AtomicU64::new(0);
+        write_staged(&file, b"whole", 0o644, &numbers).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"whole");
         assert_eq!(leftovers(dir.path()).len(), 3);
+        assert_eq!(numbers.into_inner(), 4, "it tried each name that was taken");
     }
 
     #[test]
