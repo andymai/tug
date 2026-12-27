@@ -23,7 +23,8 @@ import {
 const MB = 1 << 20;
 const GB = 1 << 30;
 const TICK_MS = 100;
-const RATE = 18.4 * MB;
+const TICKS_A_SECOND = 1000 / TICK_MS;
+const RATE = Math.round(18.4 * MB);
 
 export interface MockBackend extends Backend {
   tick(): void;
@@ -403,8 +404,24 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
     return limit === null ? RATE : limit / Math.max(1, moving().length);
   };
 
-  // The part of a byte that each download's last tick left over.
-  const owed = new Map<number, number>();
+  // What the last tick left over, in whole parts of a byte: a second's ticks make one.
+  // Fractions would lose a byte to rounding.
+  let owed = 0;
+  let turn = 0;
+
+  // The bytes that a tick gives each running download. One that can't be shared goes to each in turn.
+  const shares = (count: number) => {
+    if (count === 0) return [];
+    owed += limitNow() ?? RATE * count;
+    const bytes = Math.floor(owed / TICKS_A_SECOND);
+    owed %= TICKS_A_SECOND;
+    const each = Array.from({ length: count }, () => Math.floor(bytes / count));
+    for (let rest = bytes % count; rest > 0; rest--) {
+      turn = (turn + 1) % count;
+      each[turn] = (each[turn] ?? 0) + 1;
+    }
+    return each;
+  };
 
   // Only a schedule moves downloads on a tick, so without one the seeded states stay for the screenshots.
   const keepHours = () => {
@@ -426,14 +443,15 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
   const tick = () => {
     revision += keepHours();
     const rate = rateEach();
-    const speed = Math.floor(rate);
+    // A speed is a whole number, as in Rust, and a download that moves has one.
+    const speed = Math.max(1, Math.round(rate));
     const updates: ProgressUpdate[] = [];
     const settled: number[] = [];
-    for (const download of moving()) {
+    const running = moving();
+    const steps = shares(running.length);
+    for (const [at, download] of running.entries()) {
       if (download.size === null) continue;
-      const due = (owed.get(download.id) ?? 0) + rate / (1000 / TICK_MS);
-      owed.set(download.id, due % 1);
-      download.received += Math.min(Math.floor(due), download.size - download.received);
+      download.received += Math.min(steps[at] ?? 0, download.size - download.received);
       download.file ??= `${download.dir}/${download.name}`;
       if (download.received >= download.size) {
         download.state = "done";
@@ -448,7 +466,7 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
           received: download.received,
           total: download.size,
           speed,
-          leftMs: speed > 0 ? Math.ceil(((download.size - download.received) / speed) * 1000) : null,
+          leftMs: Math.ceil(((download.size - download.received) / rate) * 1000),
           connections: settings.connections,
         });
       }

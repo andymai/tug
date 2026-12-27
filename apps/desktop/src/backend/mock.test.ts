@@ -84,11 +84,36 @@ describe("mock backend", () => {
     expect(total).toBeLessThanOrEqual(MB);
   });
 
-  it("keeps moving under a limit of a few bytes a second", async () => {
+  it.each([1, 3, 5])("moves %i bytes a second under a limit of that many", async (speedLimit) => {
     const backend = createMockBackend({ seed: ["https://example.org/a.bin"] });
-    await backend.updateSettings({ ...(await backend.settings()), speedLimit: 5 });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit });
+    for (let second = 1; second <= 3; second++) {
+      for (let i = 0; i < 10; i++) backend.tick();
+      expect((await backend.list())[0]?.received).toBe(second * speedLimit);
+    }
+  });
+
+  it("shows a speed and a time left for downloads that share less than a byte a second each", async () => {
+    const seed = ["https://example.org/a.bin", "https://example.org/b.bin"].map((url) => ({ url, size: 100 }));
+    const backend = createMockBackend({ seed });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit: 1 });
+    const { batches } = await collect(backend);
+    for (let i = 0; i < 20; i++) backend.tick();
+    expect(batches.at(-1)?.updates).toMatchObject([
+      { received: 1, speed: 1, leftMs: 198_000 },
+      { received: 1, speed: 1, leftMs: 198_000 },
+    ]);
+  });
+
+  it("gives each download its share of an odd limit, also when one ends", async () => {
+    const seed = [4, 100, 100].map((size, at) => ({ url: `https://example.org/${String(at)}.bin`, size }));
+    const backend = createMockBackend({ seed });
+    await backend.updateSettings({ ...(await backend.settings()), speedLimit: 10 });
+    const received = async () => (await backend.list()).map((d) => d.received);
+    for (let i = 0; i < 12; i++) backend.tick();
+    expect(await received()).toEqual([4, 4, 4]);
     for (let i = 0; i < 10; i++) backend.tick();
-    expect((await backend.list())[0]?.received).toBe(5);
+    expect(await received()).toEqual([4, 9, 9]);
   });
 
   it("starts and stops downloads at the edges of the scheduled hours", async () => {
