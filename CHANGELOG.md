@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.3](https://github.com/andymai/tug/compare/v0.47.2...v0.47.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **desktop:** keep the focus on the download a notification shows ([#228](https://github.com/andymai/tug/issues/228)) ([70e64ca](https://github.com/andymai/tug/commit/70e64ca7f9cbdc9470421a3454514a718555be87))
+
 ## [0.47.2](https://github.com/andymai/tug/compare/v0.47.1...v0.47.2) (2026-12-08)
 
 
