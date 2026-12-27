@@ -1,0 +1,23 @@
+apps/desktop/src/styles/tokens.css
+  s_16e4c3aefa66e5::t_5fa681d5606aef 148-155
+scripts/gen-tokens.py
+  s_16e4c3aefa66e5::t_81eee9666232a5 65
+scripts/test_gen_tokens.py
+  s_16e4c3aefa66e5::t_8f8b61a97bdc12 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f899e7d3468dc0609965a38de2dcf1e0eb6289e3",
+  "prompts": {},
+  "sessions": {
+    "s_16e4c3aefa66e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1e0bb5d-a6d5-415e-99cf-262d4d8a7573",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
