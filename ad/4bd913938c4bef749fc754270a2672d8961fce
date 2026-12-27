@@ -1,0 +1,21 @@
+crates/tug-core/src/progress.rs
+  s_16e4c3aefa66e5::t_be747b57bb6ed9 92,149
+crates/tug-core/tests/progress.rs
+  s_16e4c3aefa66e5::t_ed202abcce6531 105-140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ad4bd913938c4bef749fc754270a2672d8961fce",
+  "prompts": {},
+  "sessions": {
+    "s_16e4c3aefa66e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1e0bb5d-a6d5-415e-99cf-262d4d8a7573",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
