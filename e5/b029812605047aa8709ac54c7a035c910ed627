@@ -1,0 +1,19 @@
+apps/desktop/src-tauri/src/browsers.rs
+  s_16e4c3aefa66e5::t_47b57070f9251b 331-334,342,352,358,621,629-630,633
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e5b029812605047aa8709ac54c7a035c910ed627",
+  "prompts": {},
+  "sessions": {
+    "s_16e4c3aefa66e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1e0bb5d-a6d5-415e-99cf-262d4d8a7573",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
