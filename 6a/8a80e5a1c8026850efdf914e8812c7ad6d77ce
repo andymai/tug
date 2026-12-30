@@ -1,0 +1,25 @@
+Cargo.toml
+  s_450504ca0195b3::t_1a89620e0da830 43
+.cargo/audit.toml
+  s_450504ca0195b3::t_eee9abb9ff69b2 3
+Cargo.lock
+  s_450504ca0195b3::t_53236dec1bf3ac 133,2789,5562,6073,6977,6979,7005,7012,7014,7030,7039,7041,7054,7056,7077,7079,7201,7203,7211,7213,7239,7241
+pnpm-lock.yaml
+  s_450504ca0195b3::t_96f6e383f24001 383-384,990-991,1733-1734,2587,2632,2975,3179,3514,3978,3980-3981
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6a8a80e5a1c8026850efdf914e8812c7ad6d77ce",
+  "prompts": {},
+  "sessions": {
+    "s_450504ca0195b3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "457f66cd-3aa8-45aa-a8b3-e07ffd701956",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
