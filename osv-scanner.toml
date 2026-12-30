@@ -11,16 +11,6 @@ reason = "unmaintained proc-macro-error via glib-macros 0.18 in Tauri 2's GTK3 s
 id = "RUSTSEC-2024-0429"
 reason = "unsound glib 0.18 VariantStrIter, which Tug never calls, in Tauri 2's GTK3 stack; removed when Tauri moves to GTK4"
 
-[[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-ignoreUntil = 2027-01-01
-# Needs an attacker-supplied glob with a single-branch repeated extglob, such as
-# +(*). picomatch reaches the tree only through vite, vitest and tinyglobby (for
-# typescript-eslint), all dev tooling, and neither built bundle holds it. Each
-# glob they compile comes from this repo's config or from the tools themselves,
-# and the repo's globs have no extglob. No picomatch release has the fix yet.
-reason = "dev-only build, test and lint tooling; the ReDoS needs an attacker-supplied repeated extglob, and each glob comes from repo config or the tools themselves"
-
 # tauri-plugin-opener 2.x reveals files on Linux through zbus 5 (it asks for
 # zbus ^5.9). zbus 6 took these crates in as modules, so their standalone
 # releases are unmaintained. All three leave when the plugin moves to zbus 6.
@@ -51,13 +41,6 @@ reason = "ringbuf 0.4 via librqbit-utp 0.7 (mdm-torrent): every ring buffer ther
 id = "RUSTSEC-2026-0709"
 ignoreUntil = 2027-03-01
 reason = "rquickjs-sys 0.14 via mdm-engine: the engine runs JavaScript only for a proxy auto-config script, and Tug never sets a proxy; removed when mdm-engine moves to rquickjs 0.15"
-
-# tauri-plugin-opener 2.x (Show in folder) asks for zbus ^5, and no 5.x release has
-# the fix. Tug's own zbus is 6.9 or later, which has it.
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0724"
-ignoreUntil = 2027-03-01
-reason = "zbus 5 via tauri-plugin-opener 2.x: the plugin opens a session bus connection for one reveal call only; removed when the plugin moves to zbus 6"
 
 # The MDM engine reaches chrono twice: librqbit-dht 9.1 (rqbit's DHT, under
 # mdm-torrent) and suppaftp 12 (mdm-engine's FTP client). Tug never names chrono.
