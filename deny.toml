@@ -7,7 +7,6 @@ targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
 ignore = [
   {id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4 via librqbit-utp 0.7 (mdm-torrent): every ring buffer there holds u8, which has no Drop to panic, the only path to the double free; removed when librqbit-utp moves to ringbuf 0.5"},
   {id = "RUSTSEC-2026-0709", reason = "rquickjs-sys 0.14 via mdm-engine: the engine runs JavaScript only for a proxy auto-config script, and Tug never sets a proxy; removed when mdm-engine moves to rquickjs 0.15"},
-  {id = "RUSTSEC-2026-0724", reason = "zbus 5 via tauri-plugin-opener 2.x: the plugin opens a session bus connection for one reveal call only; removed when the plugin moves to zbus 6"},
 ]
 unmaintained = "workspace"
 yanked = "warn"
