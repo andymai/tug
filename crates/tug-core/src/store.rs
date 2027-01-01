@@ -316,11 +316,13 @@ fn base32_hex(text: &str) -> Option<String> {
     (hex.len() == 40).then_some(hex)
 }
 
+fn file_name(file: &Path) -> Option<String> {
+    let name = without_controls(&file.file_name()?.to_string_lossy());
+    (!name.trim().is_empty()).then_some(name)
+}
+
 pub fn name_of(url: &Url, file: Option<&Path>) -> String {
-    let file = file
-        .and_then(Path::file_name)
-        .map(|name| without_controls(&name.to_string_lossy()));
-    if let Some(name) = file.filter(|name| !name.trim().is_empty()) {
+    if let Some(name) = file.and_then(file_name) {
         return name;
     }
     if url.scheme() == "magnet" {
@@ -658,10 +660,10 @@ impl Store {
                 "UPDATE downloads SET file = ?2 WHERE id = ?1",
                 params![id.0, file.as_os_str().as_bytes()],
             )?;
-            if let Some(name) = file.file_name() {
+            if let Some(name) = file_name(file) {
                 self.conn.execute(
                     "UPDATE search SET name = ?2 WHERE rowid = ?1",
-                    params![id.0, name.to_string_lossy()],
+                    params![id.0, name],
                 )?;
             }
             Ok(changed > 0)
@@ -1476,6 +1478,10 @@ mod tests {
             .set_file(talk, Path::new("/d/conférence-2026.mp4"))
             .unwrap();
         assert_eq!(find("conference"), [talk], "accents don't matter");
+        store
+            .set_file(talk, Path::new("/d/key\u{7f}note.mp4"))
+            .unwrap();
+        assert_eq!(find("keynote"), [talk], "the name that Tug shows");
         store.remove(fedora).unwrap();
         assert!(find("fedora").is_empty());
         for odd in ["\"", "a*", "-x", "AND", "(", "NEAR(a b)", "x:y"] {

@@ -2,7 +2,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
-use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::broadcast;
 use tug_core::{Download, DownloadId, DownloadState, Library, without_controls};
@@ -169,29 +168,30 @@ fn recall(shown: &Shown, notification: u32) -> Option<DownloadId> {
         .map(|&(_, id)| id)
 }
 
-// The task that listens for actions ends when its connection does.
 async fn connect<R: Runtime>(
     app: &AppHandle<R>,
     library: &Arc<Library>,
     shown: &Shown,
-) -> zbus::Result<(NotificationsProxy<'static>, JoinHandle<()>)> {
+) -> zbus::Result<NotificationsProxy<'static>> {
     let connection = zbus::Connection::session().await?;
     let proxy = NotificationsProxy::new(&connection).await?;
-    let invoked = proxy.receive_action_invoked().await;
-    let (app, library, shown) = (app.clone(), Arc::clone(library), Arc::clone(shown));
-    let listener = tauri::async_runtime::spawn(async move {
-        let Ok(mut invoked) = invoked else { return };
-        while let Some(signal) = invoked.next().await {
-            let Ok(args) = signal.args() else { continue };
-            let Some(id) = recall(&shown, args.id) else {
-                continue;
-            };
-            if let (Some(act), Ok(download)) = (act(&args.action_key), library.get(id)) {
-                answer(&app, &download, act).await;
+    if let Ok(mut invoked) = proxy.receive_action_invoked().await {
+        let app = app.clone();
+        let library = Arc::clone(library);
+        let shown = Arc::clone(shown);
+        tauri::async_runtime::spawn(async move {
+            while let Some(signal) = invoked.next().await {
+                let Ok(args) = signal.args() else { continue };
+                let Some(id) = recall(&shown, args.id) else {
+                    continue;
+                };
+                if let (Some(act), Ok(download)) = (act(&args.action_key), library.get(id)) {
+                    answer(&app, &download, act).await;
+                }
             }
-        }
-    });
-    Ok((proxy, listener))
+        });
+    }
+    Ok(proxy)
 }
 
 pub fn spawn<R: Runtime>(
@@ -202,7 +202,7 @@ pub fn spawn<R: Runtime>(
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let shown: Shown = Arc::default();
-        let mut connected = connect(&app, &library, &shown).await.ok();
+        let mut proxy = connect(&app, &library, &shown).await.ok();
         loop {
             let id = match settled.recv().await {
                 Ok(id) => id,
@@ -212,22 +212,21 @@ pub fn spawn<R: Runtime>(
             let Some(notice) = library.get(id).ok().as_ref().and_then(notice) else {
                 continue;
             };
-            if connected
-                .as_ref()
-                .is_none_or(|(_, listener)| listener.inner().is_finished())
-            {
-                connected = connect(&app, &library, &shown).await.ok();
-            }
-            let Some((proxy, _)) = &connected else {
-                continue;
-            };
-            let proxy = proxy.clone();
-            let shown = Arc::clone(&shown);
-            tauri::async_runtime::spawn(async move {
-                if let Ok(notification) = send(&proxy, &notice).await {
-                    remember(&shown, notification, id);
+            for _ in 0..2 {
+                if proxy.is_none() {
+                    proxy = connect(&app, &library, &shown).await.ok();
                 }
-            });
+                let Some(connected) = &proxy else { break };
+                match send(connected, &notice).await {
+                    Ok(notification) => {
+                        remember(&shown, notification, id);
+                        break;
+                    }
+                    // The connection ended, so this notice goes out on a new one.
+                    Err(zbus::Error::InputOutput(_)) => proxy = None,
+                    Err(_) => break,
+                }
+            }
         }
     });
 }

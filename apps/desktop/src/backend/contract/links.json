@@ -12,6 +12,12 @@
     }
   },
   {
+    "link": "https://example.org/b%7F.iso",
+    "outcome": {
+      "ok": "b%7F.iso"
+    }
+  },
+  {
     "link": "gopher://example.org/c",
     "outcome": {
       "error": "Tug can't download gopher links"
