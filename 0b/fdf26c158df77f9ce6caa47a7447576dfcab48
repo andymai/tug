@@ -1,0 +1,29 @@
+apps/desktop/src-tauri/src/bridge/contract.rs
+  s_b7bce04ab370ea::t_d5ac16cc90fdb5 198
+apps/desktop/src-tauri/src/notify.rs
+  s_b7bce04ab370ea::t_e191286fd2ee95 175,178-190,192-194,205,215-217,219-229
+apps/desktop/src/backend/contract/links.json
+  s_b7bce04ab370ea::t_36f0f67a35062a 14-19
+apps/desktop/src/lib/links.test.ts
+  s_b7bce04ab370ea::t_cd557d25572edc 83
+apps/desktop/src/lib/links.ts
+  s_b7bce04ab370ea::t_b51ddb925e7b72 19-26,31
+crates/tug-core/src/store.rs
+  s_b7bce04ab370ea::t_912bf05b981b94 319-323,325,663,666,1481-1484
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0bfdf26c158df77f9ce6caa47a7447576dfcab48",
+  "prompts": {},
+  "sessions": {
+    "s_b7bce04ab370ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcdb33f1-b190-46a2-a8ac-feae70158da6",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Andy Aragon <hi@andymai.com>"
+    }
+  }
+}
