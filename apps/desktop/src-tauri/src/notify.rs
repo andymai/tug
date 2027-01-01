@@ -238,6 +238,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::SystemTime;
 
+    use tug_core::Store;
+
     use super::*;
 
     fn download(state: DownloadState, file: Option<&str>, error: Option<&str>) -> Download {
@@ -324,6 +326,17 @@ mod tests {
         ] {
             assert_eq!(notice(&download(state, None, None)), None);
         }
+    }
+
+    #[tokio::test]
+    async fn notices_follow_the_settled_downloads() {
+        let app = tauri::test::mock_app();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let (sender, settled) = broadcast::channel(1);
+        spawn(app.handle(), Arc::new(library), settled);
+        assert_eq!(sender.receiver_count(), 1);
     }
 
     #[test]

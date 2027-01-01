@@ -81,8 +81,8 @@ describe("checkLinks", () => {
     const names = (text: string) => checkLinks(text, []).map((check) => ("name" in check ? check.name : check.kind));
     expect(names("magnet:?dn=Fedora%09%2044%C2%85 magnet:?dn=%7F%20 magnet:?dn=%7F&dn=Second")).toEqual(["Fedora 44", "magnet link", "Second"]);
     expect(names("https://example.org/b%7F.iso https://example.org/%20"), "the raw segment, as Tug's list shows it").toEqual(["b%7F.iso", "%20"]);
-    const files = checkLinks("file:///home/you/a%7F%2Etorrent file:///home/you/a%2Etor%7Frent", []);
-    expect(files.map((check) => check.kind), "a file's kind comes from its path").toEqual(["ready", "notTorrent"]);
+    const files = checkLinks("file:///home/you/a%7F%2Etorrent file:///home/you/%0A.torrent file:///home/you/a%2Etor%7Frent", []);
+    expect(files.map((check) => check.kind), "a file's kind comes from its path").toEqual(["ready", "ready", "notTorrent"]);
   });
 
   it("takes a .torrent file on this computer and names it after the file", () => {

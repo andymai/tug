@@ -33,7 +33,7 @@ export function nameOf(url: URL): string {
 
 // As Rust reads a path's extension: a name that is only ".torrent" has none.
 export function isTorrentFile(url: URL): boolean {
-  return url.protocol === "file:" && /.\.torrent$/i.test(decoded(lastSegment(url)));
+  return url.protocol === "file:" && /.\.torrent$/is.test(decoded(lastSegment(url)));
 }
 
 // Tug adds a torrent with its own name and only the paused option.
