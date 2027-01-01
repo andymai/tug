@@ -77,6 +77,16 @@ describe("checkLinks", () => {
     expect(findLinks(`get it here: ${magnet}.`)).toEqual([magnet]);
   });
 
+  it("leaves control characters out of a name", () => {
+    const names = (text: string) => checkLinks(text, []).map((check) => ("name" in check ? check.name : check.kind));
+    expect(names("magnet:?dn=Fedora%09%2044%C2%85 magnet:?dn=%7F%20 magnet:?dn=%7F&dn=Second")).toEqual(["Fedora 44", "magnet link", "Second"]);
+    expect(names("https://example.org/b%7F.iso https://example.org/%7F%20")).toEqual(["b.iso", "%7F%20"]);
+    expect(checkLinks("file:///home/you/a.tor%7Frent file:///home/you/%7F.torrent", []), "Tug reads the path, not the name").toMatchObject([
+      { kind: "notTorrent", name: "a.torrent" },
+      { kind: "ready", name: ".torrent" },
+    ]);
+  });
+
   it("takes a .torrent file on this computer and names it after the file", () => {
     const file = "file:///home/you/My%20Torrents/Fedora%2044.TORRENT";
     expect(checkLinks(`${file}\nfile:///home/you/notes.txt\nfile:///home/you/.torrent`, [])).toEqual([

@@ -203,6 +203,8 @@ async fn links() -> Vec<Value> {
         "magnet:?dn=No%20hash",
         "magnet:?xt=urn:sha1:00&xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
         "magnet:?xt=urn:btih:1123456789abcdef0123456789abcdef01234567&dn=%20&dn=Second",
+        "magnet:?xt=urn:btih:2123456789abcdef0123456789abcdef01234567&dn=Third%09%20Movie%C2%85",
+        "magnet:?xt=urn:btih:3123456789abcdef0123456789abcdef01234567&dn=%7F%20",
         "file:///home/you/notes.txt",
         "file:///home/you/.torrent",
         "file://server/a.torrent",

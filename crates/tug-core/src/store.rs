@@ -14,6 +14,7 @@ use url::Url;
 
 use crate::category::Category;
 use crate::origin::Origin;
+use crate::text::without_controls;
 
 const MIGRATIONS: &[&str] = &[
     r"
@@ -316,14 +317,19 @@ fn base32_hex(text: &str) -> Option<String> {
 }
 
 pub fn name_of(url: &Url, file: Option<&Path>) -> String {
-    if let Some(name) = file.and_then(Path::file_name) {
-        return name.to_string_lossy().into_owned();
+    let file = file
+        .and_then(Path::file_name)
+        .map(|name| without_controls(&name.to_string_lossy()));
+    if let Some(name) = file.filter(|name| !name.trim().is_empty()) {
+        return name;
     }
     if url.scheme() == "magnet" {
         return url
             .query_pairs()
-            .find(|(key, value)| key == "dn" && !value.trim().is_empty())
-            .map_or_else(|| "magnet link".to_owned(), |(_, name)| name.into_owned());
+            .filter(|(key, _)| key == "dn")
+            .map(|(_, value)| without_controls(&value))
+            .find(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "magnet link".to_owned());
     }
     url.path_segments()
         .and_then(|mut s| s.rfind(|seg| !seg.is_empty()))
@@ -1540,6 +1546,21 @@ mod tests {
         assert_eq!(store.torrent(id).unwrap(), None);
         let bare = store.insert(&new("magnet:?xt=urn:btih:00", "/d")).unwrap();
         assert_eq!(store.get(bare).unwrap().unwrap().name(), "magnet link");
+    }
+
+    #[test]
+    fn a_download_name_holds_no_control_characters() {
+        let name = |link: &str, file: Option<&str>| {
+            name_of(&Url::parse(link).unwrap(), file.map(Path::new))
+        };
+        assert_eq!(name("magnet:?dn=Fedora%09%2044%C2%85", None), "Fedora 44");
+        for nothing in ["magnet:?dn=%09%7F", "magnet:?dn=%7F%20"] {
+            assert_eq!(name(nothing, None), "magnet link", "{nothing}");
+        }
+        assert_eq!(name("magnet:?dn=%7F&dn=Second", None), "Second");
+        let link = "https://example.org/a.iso";
+        assert_eq!(name(link, Some("/d/b\u{7f}.iso")), "b.iso");
+        assert_eq!(name(link, Some("/d/\u{7f} ")), "a.iso");
     }
 
     #[test]

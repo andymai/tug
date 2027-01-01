@@ -18,6 +18,7 @@ mod progress;
 mod schedule;
 mod settings;
 mod store;
+mod text;
 mod torrent;
 mod transfer;
 
@@ -40,6 +41,7 @@ pub use settings::{
 pub use store::{
     Download, DownloadId, DownloadState, Event, EventKind, NewDownload, Place, Store, StoreError,
 };
+pub use text::without_controls;
 pub use torrent::{
     LOOKUP_WAIT, TorrentFile, TorrentOptions, TorrentPeer, TorrentSource, TorrentView,
 };

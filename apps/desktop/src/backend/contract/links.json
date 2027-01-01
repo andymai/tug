@@ -54,6 +54,18 @@
     }
   },
   {
+    "link": "magnet:?xt=urn:btih:2123456789abcdef0123456789abcdef01234567&dn=Third%09%20Movie%C2%85",
+    "outcome": {
+      "ok": "Third Movie"
+    }
+  },
+  {
+    "link": "magnet:?xt=urn:btih:3123456789abcdef0123456789abcdef01234567&dn=%7F%20",
+    "outcome": {
+      "ok": "magnet link"
+    }
+  },
+  {
     "link": "file:///home/you/notes.txt",
     "outcome": {
       "error": "Tug opens only .torrent files"
