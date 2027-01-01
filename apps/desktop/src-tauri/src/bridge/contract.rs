@@ -195,6 +195,8 @@ async fn links() -> Vec<Value> {
     let cases = [
         "https://example.org/a.iso",
         " ftp://example.org/files/b.iso ",
+        "https://example.org/b%7F.iso",
+        "https://example.org/%20",
         "gopher://example.org/c",
         "magnet:?xt=urn:btih:C9E15763F722F23E98A29DECDFAE341B98D53056&dn=Open%20Movie",
         // The same torrent, its hash in base32.
@@ -203,6 +205,8 @@ async fn links() -> Vec<Value> {
         "magnet:?dn=No%20hash",
         "magnet:?xt=urn:sha1:00&xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
         "magnet:?xt=urn:btih:1123456789abcdef0123456789abcdef01234567&dn=%20&dn=Second",
+        "magnet:?xt=urn:btih:2123456789abcdef0123456789abcdef01234567&dn=Third%09%20Movie%C2%85",
+        "magnet:?xt=urn:btih:3123456789abcdef0123456789abcdef01234567&dn=%7F%20",
         "file:///home/you/notes.txt",
         "file:///home/you/.torrent",
         "file://server/a.torrent",

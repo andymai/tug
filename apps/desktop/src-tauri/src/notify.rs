@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::broadcast;
-use tug_core::{Download, DownloadId, DownloadState, Library};
+use tug_core::{Download, DownloadId, DownloadState, Library, without_controls};
 use url::Url;
 use zbus::Variant;
 
@@ -57,7 +57,8 @@ pub enum Act {
 
 // Notification servers may read the body as markup.
 fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
+    without_controls(text)
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
@@ -159,10 +160,38 @@ fn remember(shown: &Shown, notification: u32, id: DownloadId) {
 
 fn recall(shown: &Shown, notification: u32) -> Option<DownloadId> {
     let shown = shown.lock().ok()?;
+    // A restarted notification service gives its first numbers again.
     shown
         .iter()
+        .rev()
         .find(|&&(n, _)| n == notification)
         .map(|&(_, id)| id)
+}
+
+async fn connect<R: Runtime>(
+    app: &AppHandle<R>,
+    library: &Arc<Library>,
+    shown: &Shown,
+) -> zbus::Result<NotificationsProxy<'static>> {
+    let connection = zbus::Connection::session().await?;
+    let proxy = NotificationsProxy::new(&connection).await?;
+    if let Ok(mut invoked) = proxy.receive_action_invoked().await {
+        let app = app.clone();
+        let library = Arc::clone(library);
+        let shown = Arc::clone(shown);
+        tauri::async_runtime::spawn(async move {
+            while let Some(signal) = invoked.next().await {
+                let Ok(args) = signal.args() else { continue };
+                let Some(id) = recall(&shown, args.id) else {
+                    continue;
+                };
+                if let (Some(act), Ok(download)) = (act(&args.action_key), library.get(id)) {
+                    answer(&app, &download, act).await;
+                }
+            }
+        });
+    }
+    Ok(proxy)
 }
 
 pub fn spawn<R: Runtime>(
@@ -172,29 +201,8 @@ pub fn spawn<R: Runtime>(
 ) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Ok(connection) = zbus::Connection::session().await else {
-            return;
-        };
-        let Ok(proxy) = NotificationsProxy::new(&connection).await else {
-            return;
-        };
         let shown: Shown = Arc::default();
-        if let Ok(mut invoked) = proxy.receive_action_invoked().await {
-            let app = app.clone();
-            let library = Arc::clone(&library);
-            let shown = Arc::clone(&shown);
-            tauri::async_runtime::spawn(async move {
-                while let Some(signal) = invoked.next().await {
-                    let Ok(args) = signal.args() else { continue };
-                    let Some(id) = recall(&shown, args.id) else {
-                        continue;
-                    };
-                    if let (Some(act), Ok(download)) = (act(&args.action_key), library.get(id)) {
-                        answer(&app, &download, act).await;
-                    }
-                }
-            });
-        }
+        let mut proxy = connect(&app, &library, &shown).await.ok();
         loop {
             let id = match settled.recv().await {
                 Ok(id) => id,
@@ -204,13 +212,21 @@ pub fn spawn<R: Runtime>(
             let Some(notice) = library.get(id).ok().as_ref().and_then(notice) else {
                 continue;
             };
-            let proxy = proxy.clone();
-            let shown = Arc::clone(&shown);
-            tauri::async_runtime::spawn(async move {
-                if let Ok(notification) = send(&proxy, &notice).await {
-                    remember(&shown, notification, id);
+            for _ in 0..2 {
+                if proxy.is_none() {
+                    proxy = connect(&app, &library, &shown).await.ok();
                 }
-            });
+                let Some(connected) = &proxy else { break };
+                match send(connected, &notice).await {
+                    Ok(notification) => {
+                        remember(&shown, notification, id);
+                        break;
+                    }
+                    // The connection ended, so this notice goes out on a new one.
+                    Err(zbus::Error::InputOutput(_)) => proxy = None,
+                    Err(_) => break,
+                }
+            }
         }
     });
 }
@@ -221,6 +237,8 @@ mod tests {
 
     use std::path::PathBuf;
     use std::time::SystemTime;
+
+    use tug_core::Store;
 
     use super::*;
 
@@ -286,6 +304,20 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_holds_no_control_characters() {
+        let failed = notice(&Download {
+            own_name: Some("fedora\u{7f}.iso".to_owned()),
+            ..download(
+                DownloadState::Failed,
+                None,
+                Some("the server\u{85} said\t 404"),
+            )
+        })
+        .unwrap();
+        assert_eq!(failed.body, "fedora.iso: the server said 404");
+    }
+
+    #[test]
     fn a_pause_or_a_queue_says_nothing() {
         for state in [
             DownloadState::Paused,
@@ -294,6 +326,17 @@ mod tests {
         ] {
             assert_eq!(notice(&download(state, None, None)), None);
         }
+    }
+
+    #[tokio::test]
+    async fn notices_follow_the_settled_downloads() {
+        let app = tauri::test::mock_app();
+        let library = Library::open(Store::open_in_memory().unwrap())
+            .await
+            .unwrap();
+        let (sender, settled) = broadcast::channel(1);
+        spawn(app.handle(), Arc::new(library), settled);
+        assert_eq!(sender.receiver_count(), 1);
     }
 
     #[test]
@@ -309,5 +352,7 @@ mod tests {
         }
         assert_eq!(recall(&shown, 0), None);
         assert_eq!(recall(&shown, 1), Some(DownloadId::from(1)));
+        remember(&shown, 5, DownloadId::from(99));
+        assert_eq!(recall(&shown, 5), Some(DownloadId::from(99)));
     }
 }

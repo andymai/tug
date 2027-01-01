@@ -12,6 +12,18 @@
     }
   },
   {
+    "link": "https://example.org/b%7F.iso",
+    "outcome": {
+      "ok": "b%7F.iso"
+    }
+  },
+  {
+    "link": "https://example.org/%20",
+    "outcome": {
+      "ok": "%20"
+    }
+  },
+  {
     "link": "gopher://example.org/c",
     "outcome": {
       "error": "Tug can't download gopher links"
@@ -51,6 +63,18 @@
     "link": "magnet:?xt=urn:btih:1123456789abcdef0123456789abcdef01234567&dn=%20&dn=Second",
     "outcome": {
       "ok": "Second"
+    }
+  },
+  {
+    "link": "magnet:?xt=urn:btih:2123456789abcdef0123456789abcdef01234567&dn=Third%09%20Movie%C2%85",
+    "outcome": {
+      "ok": "Third Movie"
+    }
+  },
+  {
+    "link": "magnet:?xt=urn:btih:3123456789abcdef0123456789abcdef01234567&dn=%7F%20",
+    "outcome": {
+      "ok": "magnet link"
     }
   },
   {

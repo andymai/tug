@@ -3,6 +3,11 @@ export function trimmed(text: string): string {
   return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 }
 
+// Rust's is_control.
+export function withoutControls(text: string): string {
+  return text.replace(/\p{Cc}/gu, "");
+}
+
 const ESCAPES: Readonly<Record<string, string>> = { "\0": "\\0", "\t": "\\t", "\r": "\\r", "\n": "\\n", '"': '\\"', "\\": "\\\\" };
 // Rust's is_printable and is_grapheme_extended, from this engine's Unicode tables.
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}\p{Grapheme_Extend}]/u;
