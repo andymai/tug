@@ -11,24 +11,29 @@ export type LinkCheck =
   | { kind: "notTorrent"; input: string; name: string }
   | { kind: "notLink"; input: string };
 
-export function nameOf(url: URL): string {
-  if (url.protocol === "magnet:") {
-    const names = url.searchParams.getAll("dn").map(withoutControls);
-    return names.find((name) => trimmed(name) !== "") ?? "magnet link";
-  }
-  const segment = url.pathname.split("/").filter(Boolean).at(-1);
-  if (!segment) return url.hostname;
+const lastSegment = (url: URL) => url.pathname.split("/").filter(Boolean).at(-1) ?? "";
+
+function decoded(segment: string): string {
   try {
-    const name = decodeURIComponent(segment);
-    return name === withoutControls(name) ? name : segment;
+    return decodeURIComponent(segment);
   } catch {
     return segment;
   }
 }
 
+export function nameOf(url: URL): string {
+  if (url.protocol === "magnet:") {
+    const names = url.searchParams.getAll("dn").map(withoutControls);
+    return names.find((name) => trimmed(name) !== "") ?? "magnet link";
+  }
+  const segment = lastSegment(url);
+  const name = decoded(segment);
+  return trimmed(name) !== "" && name === withoutControls(name) ? name : segment || url.hostname;
+}
+
 // As Rust reads a path's extension: a name that is only ".torrent" has none.
 export function isTorrentFile(url: URL): boolean {
-  return url.protocol === "file:" && /.\.torrent$/i.test(nameOf(url));
+  return url.protocol === "file:" && /.\.torrent$/i.test(decoded(lastSegment(url)));
 }
 
 // Tug adds a torrent with its own name and only the paused option.

@@ -196,6 +196,7 @@ async fn links() -> Vec<Value> {
         "https://example.org/a.iso",
         " ftp://example.org/files/b.iso ",
         "https://example.org/b%7F.iso",
+        "https://example.org/%20",
         "gopher://example.org/c",
         "magnet:?xt=urn:btih:C9E15763F722F23E98A29DECDFAE341B98D53056&dn=Open%20Movie",
         // The same torrent, its hash in base32.

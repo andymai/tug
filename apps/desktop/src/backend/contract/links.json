@@ -18,6 +18,12 @@
     }
   },
   {
+    "link": "https://example.org/%20",
+    "outcome": {
+      "ok": "%20"
+    }
+  },
+  {
     "link": "gopher://example.org/c",
     "outcome": {
       "error": "Tug can't download gopher links"
