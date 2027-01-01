@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.7](https://github.com/andymai/tug/compare/v0.47.6...v0.47.7) (2027-01-01)
+
+
+### Bug Fixes
+
+* **core:** remove control characters from download names ([#248](https://github.com/andymai/tug/issues/248)) ([c043f79](https://github.com/andymai/tug/commit/c043f7993a73ad9a7fb72b4adce17e663e8d81e1))
+
 ## [0.47.6](https://github.com/andymai/tug/compare/v0.47.5...v0.47.6) (2026-12-27)
 
 
